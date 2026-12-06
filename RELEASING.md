@@ -2,7 +2,7 @@
 
 ## 首次建立公开仓库
 
-- 建议仓库名使用 `basalt-launcher`，描述可用 **Desktop launcher for the Basalt local inference engine**。
+- 默认项目地址由 `package.json` 的 `repository.url` 定义，当前为 [cdsama/BasaltLauncher](https://github.com/cdsama/BasaltLauncher)。Fork 发布前可更改默认地址。
 - 将本地 `main` 推送到项目所有者的仓库后，启用 Issues、Actions 和私密漏洞报告。工作流在推送和 PR 上检查依赖锁文件和 JavaScript 语法。[启用私密漏洞报告](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)
 
 ## 每次发版
@@ -13,12 +13,12 @@
    ```powershell
    npm.cmd ci
    npm.cmd run check
-   npm.cmd run package
-   Get-FileHash '.\dist\BasaltDesktop-<版本>-windows-x64.zip' -Algorithm SHA256
+   npm.cmd run build
+   Get-FileHash '.\dist\BasaltLauncher-<版本>-windows-x64.zip' -Algorithm SHA256
    ```
 
    执行哈希命令时，将 `<版本>` 替换为实际版本号。保留 ZIP 文件名及内部目录结构，供旧版的离线更新功能识别。
-3. 从空目录解压启动，核对版本号和窗口标题。从上一版的离线更新窗口导入新 ZIP，核对更新预览和重启行为。对联网或推理功能的改动，验证对应下载或服务入口。
-4. 在 GitHub Releases 创建与源码版本对应的 `v<版本>` 标签和条目，附上便携 ZIP、SHA-256 和发行说明。ZIP 作为 Releases 资产上传。
+3. 从空目录解压启动，核对版本和程序图标。对 v0.1.25 之后的版本，从上一版分别测试在线下载和离线导入新 ZIP，核对预览及重启行为。
+4. 在 GitHub Releases 创建与源码版本对应的 `v<版本>` 标签和稳定版条目，上传构建生成的 ZIP、同名 `.sha256` 和发行说明。启动器按版本和架构查找 ZIP，版本号和资产名需要与构建输出一致。
 
-ZIP 内的 `basalt-desktop-release.json` 列出发行说明及每个文件的大小和 SHA-256。校验清单随 ZIP 生成，目前没有发布者签名。
+ZIP 内的 `basalt-launcher-release.json` 列出发行说明及每个文件的大小和 SHA-256。校验清单随 ZIP 生成，目前没有发布者签名。

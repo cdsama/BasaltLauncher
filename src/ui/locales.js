@@ -373,6 +373,29 @@ Python 路径|Python path|Python のパス
 平均速度|Average speed|平均速度
 已复制到剪贴板|Copied to clipboard|クリップボードにコピーしました
 本次更新|Release notes|リリースノート
+启动器设置|Launcher settings|ランチャー設定
+项目仓库地址|Project repository URL|プロジェクトリポジトリの URL
+用于顶部 GitHub 链接和启动器更新。留空使用项目默认地址。|Used by the GitHub shortcut and launcher updates. Leave blank to use the project default.|GitHub のショートカットとランチャーの更新に使用します。空欄にするとプロジェクトの既定値になります。
+启动器 GitHub 项目|Launcher repository on GitHub|ランチャーの GitHub リポジトリ
+关闭窗口时|When closing the window|ウィンドウを閉じるとき
+询问|Ask each time|毎回確認
+直接退出|Quit|終了
+最小化到托盘|Minimize to tray|トレイに最小化
+在线更新|Online update|オンライン更新
+检查启动器更新|Check for launcher updates|ランチャーの更新を確認
+打开发行页面|Open releases|リリースページを開く
+下载更新|Download update|更新をダウンロード
+更新包下载进度|Update download progress|更新ダウンロードの進捗
+取消下载|Cancel download|ダウンロードをキャンセル
+正在查询 GitHub Releases…|Checking GitHub Releases…|GitHub Releases を確認しています…
+项目暂未发布公开版本。|There are no public releases yet.|公開リリースはまだありません。
+已是最新版本。|You are on the latest version.|最新バージョンです。
+新版本没有当前架构的便携包。|The new release has no portable ZIP for this architecture.|新しいリリースにはこの環境向けのポータブル ZIP がありません。
+发现新版本|New version available|新しいバージョンがあります
+正在下载更新包…|Downloading the update…|更新をダウンロードしています…
+正在校验 ZIP 和文件完整性…|Verifying the ZIP and its contents…|ZIP とファイルの整合性を確認しています…
+已取消下载更新包。|Update download canceled.|更新のダウンロードをキャンセルしました。
+请使用解压后的 Windows 便携版来安装更新。|Extract and run the portable Windows application to install updates.|Windows のポータブル版を展開して実行すると更新をインストールできます。
 拖入 ZIP 更新包|Drop the update ZIP here|更新 ZIP をここにドロップ
 也可以点击选择文件|Or click to choose a file|クリックしてファイルを選択することもできます
 更新会停止当前服务并重启启动器。|Updating stops the service and restarts the launcher.|更新するとサービスが停止し、ランチャーが再起動します。

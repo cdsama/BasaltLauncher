@@ -23,6 +23,8 @@ test-sessions.json
 transfers.json
 desktop-update-result.json
 .basalt-update-*/
+launcher-update-result.json
+.basalt-launcher-update-*/
 launch-profiles-backup-*.json
 huggingface-token.bin
 running-service-key

@@ -70,7 +70,7 @@ async function responseFor(request, url, headers, signal) {
   throw new Error('下载重定向次数过多。');
 }
 
-async function download(request, asset, destination, { headers = {}, signal, progress }) {
+async function download(request, asset, destination, { headers = {}, signal, progress, maxSize = Infinity }) {
   await mkdir(dirname(destination), { recursive: true });
   signal.throwIfAborted();
   const existing = await fileSize(destination);
@@ -109,8 +109,14 @@ async function download(request, asset, destination, { headers = {}, signal, pro
         if (!response.body) throw new Error('下载响应没有文件内容。');
         const output = createWriteStream(partial, { flags: offset ? 'a' : 'w' });
         const report = () => progress('downloading', offset + output.bytesWritten, total);
+        let receivedBytes = offset;
         const meter = new Transform({
           transform(chunk, _encoding, callback) {
+            receivedBytes += chunk.length;
+            if (receivedBytes > maxSize) {
+              callback(new Error('下载文件超过大小上限。'));
+              return;
+            }
             resetTimeout();
             callback(null, chunk);
           }

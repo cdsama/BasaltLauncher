@@ -12,7 +12,7 @@
   <script src="documentation.js" defer></script>
   <script src="api-body.js" defer></script>
   <script src="api.js" defer></script>
-  <script src="desktop-update.js" defer></script>
+  <script src="launcher-update.js" defer></script>
   <script src="locales.js" defer></script>
   <script src="harness-markdown.js" defer></script>
   <script src="harness.js" defer></script>
@@ -20,7 +20,7 @@
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand"><div class="brand-icon"><i class="ph ph-stack" aria-hidden="true"></i></div><div><strong>Basalt</strong><span>DESKTOP</span></div></div>
+    <div class="brand"><img class="brand-icon" src="assets/basalt-mark.png" width="42" height="42" alt=""><div><strong>Basalt</strong><span>LAUNCHER</span></div></div>
     <nav id="nav" aria-label="页面导航">
       <button data-view="dashboard" class="active"><i class="ph ph-squares-four"></i>工作台</button>
       <button data-view="service" class="nav-child" id="service-nav" hidden><i class="ph ph-browser"></i>服务状态</button>
@@ -46,7 +46,7 @@
     <header class="topbar">
       <div class="breadcrumbs"><span>Basalt</span><i class="ph ph-caret-right"></i><strong id="crumb">工作台</strong></div>
       <div class="top-right">
-        <button class="icon-button" data-cmd="release:page" title="GitHub Releases" aria-label="GitHub Releases"><i class="ph ph-github-logo"></i></button>
+        <button class="icon-button" data-cmd="launcher:project" title="启动器 GitHub 项目" aria-label="启动器 GitHub 项目"><i class="ph ph-github-logo"></i></button>
         <span class="top-divider"></span>
         <span class="pill" id="top-status"><span class="dot"></span>服务停止</span>
       </div>
@@ -419,6 +419,12 @@
           <div class="setting-row"><div><strong>模型下载目录</strong><small id="model-path"></small></div><button class="button secondary" data-cmd="settings:directory">选择目录</button></div>
           <div class="setting-row"><div><strong>应用数据目录</strong><small>引擎版本、应用设置和生成的启动配置。</small></div><button class="button secondary" data-cmd="settings:data">打开目录</button></div>
         </div>
+        <form id="launcher-settings" class="panel inset settings-panel">
+          <div class="form-heading"><h2>启动器设置</h2></div>
+          <label>项目仓库地址<input name="launcherRepository" type="url" placeholder="https://github.com/cdsama/BasaltLauncher" autocomplete="off" spellcheck="false" maxlength="200"><small>用于顶部 GitHub 链接和启动器更新。留空使用项目默认地址。</small></label>
+          <label>关闭窗口时<select name="closeMode"><option value="ask">询问</option><option value="exit">直接退出</option><option value="tray">最小化到托盘</option></select></label>
+          <button type="submit" class="button primary"><i class="ph ph-floppy-disk"></i> 保存设置</button>
+        </form>
         <form id="settings-form" class="panel inset settings-panel">
           <div class="form-heading"><h2>引擎更新</h2></div>
           <label class="switch-line"><input name="autoCheck" type="checkbox"><span>自动检查更新<small>应用启动时检查一次，之后每小时检查。</small></span></label>
@@ -445,29 +451,42 @@
     </main>
   </div>
 
-  <dialog id="desktop-update-dialog" aria-labelledby="desktop-update-title">
+  <dialog id="launcher-update-dialog" aria-labelledby="launcher-update-title">
     <div class="dialog-heading">
-      <h2 id="desktop-update-title">版本与更新</h2>
-      <button type="button" class="icon-button" id="desktop-update-close" aria-label="关闭"><i class="ph ph-x"></i></button>
+      <h2 id="launcher-update-title">版本与更新</h2>
+      <button type="button" class="icon-button" id="launcher-update-close" aria-label="关闭"><i class="ph ph-x"></i></button>
     </div>
     <section class="update-current">
-      <div class="update-version-line"><strong id="desktop-update-current"></strong><time id="desktop-update-current-date"></time></div>
+      <div class="update-version-line"><strong id="launcher-update-current"></strong><time id="launcher-update-current-date"></time></div>
       <h3>本次更新</h3>
-      <ul id="desktop-update-current-notes" class="update-notes"></ul>
+      <ul id="launcher-update-current-notes" class="update-notes"></ul>
     </section>
-    <button type="button" class="update-drop" id="desktop-update-choose" disabled>
+    <section class="update-online" aria-labelledby="launcher-update-online-title">
+      <h3 id="launcher-update-online-title">在线更新</h3>
+      <p id="launcher-update-online-info" role="status" hidden></p>
+      <div class="update-actions">
+        <button type="button" class="button secondary" id="launcher-update-check"><i class="ph ph-arrows-clockwise" aria-hidden="true"></i> 检查启动器更新</button>
+        <button type="button" class="button secondary" id="launcher-update-releases">打开发行页面</button>
+        <button type="button" class="button primary" id="launcher-update-download" hidden><i class="ph ph-download-simple" aria-hidden="true"></i> 下载更新</button>
+      </div>
+      <div id="launcher-update-progress-wrap" class="update-actions" hidden>
+        <progress id="launcher-update-progress" max="1" aria-label="更新包下载进度"></progress>
+        <button type="button" class="button secondary" id="launcher-update-stop">取消下载</button>
+      </div>
+    </section>
+    <button type="button" class="update-drop" id="launcher-update-choose" disabled>
       <i class="ph ph-file-zip" aria-hidden="true"></i>
       <span><strong>拖入 ZIP 更新包</strong><small>也可以点击选择文件</small></span>
     </button>
-    <p id="desktop-update-status" role="status" hidden></p>
-    <section id="desktop-update-preview" class="update-preview" aria-labelledby="desktop-update-next" hidden>
-      <div class="update-version-line"><h3 id="desktop-update-next"></h3><time id="desktop-update-next-date"></time></div>
-      <p id="desktop-update-file"></p>
-      <ul id="desktop-update-next-notes" class="update-notes"></ul>
+    <p id="launcher-update-status" role="status" hidden></p>
+    <section id="launcher-update-preview" class="update-preview" aria-labelledby="launcher-update-next" hidden>
+      <div class="update-version-line"><h3 id="launcher-update-next"></h3><time id="launcher-update-next-date"></time></div>
+      <p id="launcher-update-file"></p>
+      <ul id="launcher-update-next-notes" class="update-notes"></ul>
       <p>更新会停止当前服务并重启启动器。</p>
       <div class="form-footer">
-        <button type="button" class="button secondary" id="desktop-update-discard">取消</button>
-        <button type="button" class="button primary" id="desktop-update-apply"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i> 更新</button>
+        <button type="button" class="button secondary" id="launcher-update-discard">取消</button>
+        <button type="button" class="button primary" id="launcher-update-apply"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i> 更新</button>
       </div>
     </section>
   </dialog>

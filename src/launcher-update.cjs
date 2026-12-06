@@ -9,9 +9,10 @@ const { pipeline } = require('node:stream/promises');
 const { setTimeout: delay } = require('node:timers/promises');
 const yauzl = require('yauzl');
 const format = require('./update-format.cjs');
+const { download } = require('./download.cjs');
 const notes = require('../release-notes.json');
 
-const workerPrefix = '.basalt-update-';
+const workerPrefix = '.basalt-launcher-update-';
 const manifestLimit = 512 * 1024;
 
 async function archiveEntries(zip) {
@@ -29,7 +30,7 @@ async function archiveEntries(zip) {
     all.set(path.toLowerCase(), { path, entry, directory });
   }
 
-  const wrapper = 'BasaltDesktop-' + process.platform + '-' + process.arch;
+  const wrapper = format.appName + '-' + process.platform + '-' + process.arch;
   const prefix = all.has(format.releaseManifest) ? '' : wrapper + '/';
   const files = new Map();
   for (const { path, entry, directory } of all.values()) {
@@ -71,7 +72,7 @@ async function verifyAppMetadata(dir, manifest) {
   }
 }
 
-async function unpackUpdate(path, dir, current) {
+async function unpackUpdate(path, dir, current, expectedVersion) {
   if (typeof path !== 'string' || !isAbsolute(path) || extname(path).toLowerCase() !== '.zip') {
     throw new Error('请选择 Basalt Launcher 的 ZIP 更新包。');
   }
@@ -90,6 +91,7 @@ async function unpackUpdate(path, dir, current) {
     try { source = JSON.parse(raw.toString('utf8')); }
     catch { throw new Error('无法读取 ZIP 中的更新清单。'); }
     const manifest = format.validateManifest(source, process.platform, process.arch);
+    if (expectedVersion && manifest.version !== expectedVersion) throw new Error('ZIP 版本与 GitHub Release 标签不符。');
     if (!format.newerVersion(manifest.version, current)) {
       throw new Error('更新包版本 v' + manifest.version + ' 须高于当前版本 v' + current + '。');
     }
@@ -131,13 +133,14 @@ async function startWorker(host, script, plan, work) {
     worker.exitCode ? '退出状态 ' + worker.exitCode : '等待启动超时。'));
 }
 
-function desktopUpdater(app, dataDir) {
-  const resultFile = join(dataDir, 'desktop-update-result.json');
+function launcherUpdater(app, dataDir) {
+  const resultFile = join(dataDir, 'launcher-update-result.json');
   const version = app.getVersion();
   const canUpdate = app.isPackaged && process.platform === 'win32' &&
     basename(process.execPath).toLowerCase() === format.executable.toLowerCase();
   let candidate;
   let busy = false;
+  let online;
 
   async function cancel() {
     const previous = candidate;
@@ -151,22 +154,63 @@ function desktopUpdater(app, dataDir) {
     return { ...format.validateNotes(notes, version), canUpdate, lastResult };
   }
 
-  async function inspect(path) {
-    if (!canUpdate) throw new Error('请从解压后的 Windows 便携版打开更新窗口。');
-    if (busy) throw new Error('正在处理另一个更新包。');
-    busy = true;
-    let dir;
+  async function prepare(path, expectedVersion) {
+    const dir = await mkdtemp(join(app.getPath('temp'), 'basalt-launcher-preview-'));
     try {
-      await cancel();
-      dir = await mkdtemp(join(app.getPath('temp'), 'basalt-desktop-preview-'));
-      const manifest = await unpackUpdate(path, dir, version);
+      const manifest = await unpackUpdate(path, dir, version, expectedVersion);
       const id = randomUUID();
       candidate = { id, dir, manifest };
       return { id, version: manifest.version, date: manifest.date, changes: manifest.changes, name: basename(path) };
     } catch (error) {
-      if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+      await rm(dir, { recursive: true, force: true }).catch(() => {});
       throw error;
+    }
+  }
+
+  function assertAvailable() {
+    if (!canUpdate) throw new Error('请从解压后的 Windows 便携版打开更新窗口。');
+    if (busy) throw new Error('正在处理另一个更新包。');
+  }
+
+  async function inspect(path) {
+    assertAvailable();
+    busy = true;
+    try {
+      await cancel();
+      return await prepare(path);
     } finally { busy = false; }
+  }
+
+  async function downloadRelease(release, request, progress) {
+    assertAvailable();
+    busy = true;
+    const controller = new AbortController();
+    const promise = (async () => {
+      await cancel();
+      const dir = await mkdtemp(join(app.getPath('temp'), 'basalt-launcher-download-'));
+      try {
+        const path = join(dir, release.asset.name);
+        await download(request, release.asset, path, { signal: controller.signal, progress, maxSize: format.maxPayload });
+        controller.signal.throwIfAborted();
+        progress('checking', 0, 0);
+        return await prepare(path, release.version);
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => {});
+      }
+    })();
+    online = { controller, promise };
+    try { return await promise; }
+    finally { online = undefined; busy = false; }
+  }
+
+  function stopDownload() {
+    online?.controller.abort(new Error('已取消下载更新包。'));
+  }
+
+  async function shutdown() {
+    stopDownload();
+    await online?.promise.catch(() => {});
+    await cancel();
   }
 
   async function apply(id) {
@@ -193,7 +237,7 @@ function desktopUpdater(app, dataDir) {
       }
       const plan = join(work, 'plan.json');
       const script = join(work, 'apply.ps1');
-      await writeFile(script, await readFile(join(__dirname, 'apply-update.ps1')));
+      await writeFile(script, await readFile(join(__dirname, 'apply-launcher-update.ps1')));
       await writeFile(plan, JSON.stringify({ root, pid: process.pid, resultFile, version: manifest.version, files,
         oldFiles: [...previous.files.map(file => file.path), format.releaseManifest] }));
       await startWorker(join(root, format.updateHost), script, plan, work);
@@ -207,16 +251,16 @@ function desktopUpdater(app, dataDir) {
 
   async function acknowledge() {
     if (!canUpdate) return;
-    const flag = '--basalt-update-ready=';
+    const flag = '--basalt-launcher-update-ready=';
     const token = process.argv.find(value => value.startsWith(flag))?.slice(flag.length);
-    if (!token || !/^\.basalt-update-[a-z0-9]{6,32}$/i.test(token)) return;
+    if (!token || !/^\.basalt-launcher-update-[a-z0-9]{6,32}$/i.test(token)) return;
     const root = dirname(await realpath(process.execPath));
     const stage = join(root, token);
     const plan = JSON.parse(await readFile(join(stage, 'plan.json'), 'utf8'));
     if (plan.root === root && plan.version === version) await writeFile(join(stage, 'ready'), version, { flag: 'wx' });
   }
 
-  return { info, inspect, cancel: () => busy ? Promise.resolve() : cancel(), apply, acknowledge };
+  return { info, inspect, downloadRelease, stopDownload, shutdown, cancel: () => busy ? Promise.resolve() : cancel(), apply, acknowledge };
 }
 
-module.exports = { desktopUpdater };
+module.exports = { launcherUpdater };

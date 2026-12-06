@@ -1,6 +1,6 @@
 # Basalt Launcher
 
-[English quick start](README.en.md) · [下载启动器](../../releases) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
+[English quick start](README.en.md) · [下载启动器](https://github.com/cdsama/BasaltLauncher/releases) · [更新记录](CHANGELOG.md) · [参与贡献](CONTRIBUTING.md)
 
 Basalt Launcher 是 [Basalt](https://github.com/jesdga95/basalt) 本地推理引擎的独立桌面启动器。它从官方 Releases 获取预编译引擎，在同一个界面管理模型、配置和本地服务。应用采用 Electron 和 Node.js，界面支持简体中文、英文和日文。
 
@@ -12,7 +12,7 @@ Basalt Launcher 是 [Basalt](https://github.com/jesdga95/basalt) 本地推理引
 
 ## 开始使用
 
-1. 从 [启动器 Releases](../../releases) 下载 Windows x64 ZIP，完整解压后双击 `BasaltDesktop.exe`。
+1. 从 [启动器 Releases](https://github.com/cdsama/BasaltLauncher/releases) 下载 Windows x64 ZIP，完整解压后双击 `BasaltLauncher.exe`。
 2. 打开「引擎版本」，安装并选中适合当前平台的引擎。首次启用需从 PyPI 安装该版本声明的 Python 依赖。可在「设置」中选择 Python。
 3. 在「Hugging Face」搜索并下载 `.basalt` 文件，或在「模型库」引用已有模型，然后选中模型。
 4. 在「工作台」点击「一键启动」。服务默认监听 `127.0.0.1:8080`，就绪后可以打开「服务状态」「API」和「模型测试」。
@@ -57,19 +57,19 @@ Basalt Launcher 是 [Basalt](https://github.com/jesdga95/basalt) 本地推理引
 
 ## 开发
 
-需要 Node.js 22.12+。Windows 还使用系统 .NET Framework 4.x 的 C# 编译器构建更新组件。在对应的目标系统运行以下命令。Windows 构建生成 `dist/BasaltDesktop-<版本>-windows-<架构>.zip`。
+需要 Node.js 22.12+。Windows 还使用系统 .NET Framework 4.x 的 C# 编译器构建更新组件。在对应的目标系统运行以下命令。Windows 构建生成 `dist/BasaltLauncher-<版本>-windows-<架构>.zip` 和 SHA-256 校验文件。
 
 ```sh
 npm ci
 npm run start
 npm run check
-npm run package
+npm run build
 ```
 
-应用数据位于 Electron 的用户数据目录，从「设置」可直接打开。以下 Windows PowerShell 命令通过 `BASALT_DESKTOP_DATA` 为开发环境指定独立目录。
+应用数据位于 Electron 的用户数据目录，从「设置」可直接打开。以下 Windows PowerShell 命令通过 `BASALT_LAUNCHER_DATA` 为开发环境指定独立目录。
 
 ```powershell
-$env:BASALT_DESKTOP_DATA = Join-Path $PWD '.basalt-launcher-data'
+$env:BASALT_LAUNCHER_DATA = Join-Path $PWD '.basalt-launcher-data'
 npm.cmd start
 ```
 
@@ -77,7 +77,11 @@ npm.cmd start
 
 ## 更新启动器
 
-Windows 便携版从 v0.1.9 起支持离线更新。点击左下角版本号，拖入新版 ZIP 或选择文件。校验通过后会显示版本和更新内容。确认后，应用会停止服务、更新启动器文件并重新打开，继续使用原有的应用数据目录。便携包文件名、可执行文件名和更新清单继续采用 `BasaltDesktop` 标识，以兼容已安装版本。
+点击左下角版本号，可从 GitHub Releases 检查并下载更新，也可直接拖入或选择离线 ZIP。校验通过会显示版本和更新内容，确认后停止服务、替换应用文件并重新打开。顶部 GitHub 图标和在线更新都使用「设置 → 启动器设置」中的项目仓库地址。Fork 可修改 `package.json` 中的 `repository.url` 来设置默认地址。
+
+从 v0.1.24 或更早版本迁移时，先退出旧应用，将新版 ZIP 完整解压到新目录，再打开 `BasaltLauncher.exe`。旧版的更新器只识别旧包格式。新版会继续使用已有的应用数据目录。
+
+关闭窗口默认会询问是否退出或最小化到系统托盘。可在询问窗口记住选择，也可在「设置 → 启动器设置」随时调整。隐藏到托盘后，服务和下载会继续运行。
 
 ## 许可证与致谢
 

@@ -170,7 +170,7 @@ function engineDocsAvailable() {
 let lastServiceBounds = 'null';
 function syncServiceBounds() {
   let bounds = null;
-  if (view === 'service' && servicePageAvailable() && !$('desktop-update-dialog').open) {
+  if (view === 'service' && servicePageAvailable() && !$('launcher-update-dialog').open) {
     const { x, y, width, height } = $('service-surface').getBoundingClientRect();
     if (width && height) bounds = { x, y, width, height };
   }
@@ -770,6 +770,15 @@ listenForm('settings-form', async form => {
   } catch (error) { toast(cleanError(error), true); }
 });
 
+const launcherSettingsForm = $('launcher-settings');
+listenForm('launcher-settings', async form => {
+  try {
+    await api['settings:launcher'](readForm(form));
+    populate(form, state.settings);
+    toast('设置已保存');
+  } catch (error) { toast(cleanError(error), true); }
+});
+
 const harnessSettingsForm = $('harness-settings');
 function populateHarnessSettings(snapshot) {
   const { harness } = snapshot.settings;
@@ -983,12 +992,15 @@ const profileEditor = api && createProfileEditor({ api, el, button, pill, toast,
   if (view === 'docs') void documentEditor.findSetting(key, paths);
 } });
 const apiEditor = api && createApiEditor({ api, el, button, pill, copy, cleanError });
-if (api) bindDesktopUpdate({ api, el, cleanError, syncServiceBounds });
+if (api) bindLauncherUpdate({ api, el, cleanError, syncServiceBounds });
 renderMetrics();
 if (api) {
   api['on:state'](snapshot => {
     if (state?.settings.locale !== snapshot.settings.locale) setInterfaceLocale(snapshot.settings.locale);
     if (JSON.stringify(state?.settings.harness) !== JSON.stringify(snapshot.settings.harness)) populateHarnessSettings(snapshot);
+    if (state?.settings.closeMode !== snapshot.settings.closeMode || state?.settings.launcherRepository !== snapshot.settings.launcherRepository) {
+      populate(launcherSettingsForm, snapshot.settings);
+    }
     state = snapshot;
     renderGlobal();
     renderView();
@@ -1032,6 +1044,7 @@ if (api) {
     setInterfaceLocale(snapshot.settings.locale);
     if (snapshot.logs) $('logs').textContent = snapshot.logs;
     populate($('settings-form'), snapshot.settings);
+    populate(launcherSettingsForm, snapshot.settings);
     populateHarnessSettings(snapshot);
     populate(proxyForm, snapshot.settings.proxy);
     syncProxyForm();

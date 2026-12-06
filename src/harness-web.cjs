@@ -145,7 +145,7 @@ function fetchPage(url, addresses, signal) {
     // Resolve before connecting, then pin that validated DNS response for the socket.
     const options = { agent: false, signal, autoSelectFamily: false,
       lookup: (_host, options, done) => options.all ? done(null, addresses) : done(null, addresses[0].address, addresses[0].family),
-      headers: { Accept: 'text/html, text/plain, text/markdown, application/json', 'Accept-Encoding': 'identity', 'User-Agent': 'BasaltDesktop-WebReader' } };
+      headers: { Accept: 'text/html, text/plain, text/markdown, application/json', 'Accept-Encoding': 'identity', 'User-Agent': 'BasaltLauncher-WebReader' } };
     const get = url.protocol === 'https:' ? getHttps : getHttp;
     get(url, options, resolve).once('error', reject);
   });

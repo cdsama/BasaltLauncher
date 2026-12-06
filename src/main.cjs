@@ -1,6 +1,6 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, session, shell } = require('electron');
 const { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } = require('node:fs/promises');
-const { mkdirSync } = require('node:fs');
+const { existsSync, mkdirSync } = require('node:fs');
 const { basename, dirname, join, resolve, extname, isAbsolute } = require('node:path');
 const { homedir } = require('node:os');
 const { Readable } = require('node:stream');
@@ -17,17 +17,25 @@ const { groups: profileGroups } = require('./profile-options.cjs');
 const launch = require('./launch-profile.cjs');
 const { proxyConfig, proxySettings } = require('./network.cjs');
 const { apiCatalog, routes, apiRequest, readApiResponse } = require('./service-api.cjs');
-const { desktopUpdater } = require('./desktop-update.cjs');
+const { launcherUpdater } = require('./launcher-update.cjs');
+const { launcherRepository, checkLauncherRelease } = require('./launcher-releases.cjs');
+const { closeMode, manageWindowClose } = require('./window-close.cjs');
 const { renderDocument, searchDocuments, translationParts, documentNames, translatedNames, documentContext } = require('./documentation.cjs');
 const { harnessSettings, sessionHarnessSettings, sessionStore, runHarness } = require('./harness.cjs');
 const { allowlistChoices } = require('./harness-permissions.cjs');
 
 const page = join(__dirname, 'ui', 'index.html');
 const pageUrl = pathToFileURL(page).href;
-if (process.env.BASALT_DESKTOP_DATA) {
-  const directory = resolve(process.env.BASALT_DESKTOP_DATA);
+const iconPath = join(__dirname, 'ui', 'assets', process.platform === 'win32' ? 'basalt-launcher.ico' : 'basalt-mark.png');
+const defaultRepository = launcherRepository(require('../package.json').repository.url);
+const dataOverride = process.env.BASALT_LAUNCHER_DATA || process.env.BASALT_DESKTOP_DATA;
+if (dataOverride) {
+  const directory = resolve(dataOverride);
   mkdirSync(directory, { recursive: true });
   app.setPath('userData', directory);
+} else {
+  const legacy = join(app.getPath('appData'), 'Basalt Desktop');
+  if (!existsSync(join(app.getPath('userData'), 'launcher.json')) && existsSync(legacy)) app.setPath('userData', legacy);
 }
 const dataDir = app.getPath('userData');
 const versionsDir = join(dataDir, 'engines');
@@ -37,14 +45,15 @@ const transferFile = join(dataDir, 'transfers.json');
 const tokenFile = join(dataDir, 'huggingface-token.bin');
 const configFile = join(dataDir, 'basalt-config.json');
 const liveKeyFile = join(dataDir, 'running-service-key');
-const updater = desktopUpdater(app, dataDir);
+const updater = launcherUpdater(app, dataDir);
 const defaultKeyId = 'default';
 const validKeyId = /^(?:default|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
 let settings = {
   activeTag: '', installed: [], models: [], selectedModel: '', profile: launch.blankProfile(), serviceKeyId: defaultKeyId,
   modelDir: join(homedir(), 'Basalt Models'), pythonPath: '',
-  autoCheck: true, autoInstall: false, proxy: proxySettings(), engineRoots: {}, locale: 'zh-CN', harness: harnessSettings()
+  autoCheck: true, autoInstall: false, proxy: proxySettings(), engineRoots: {}, locale: 'zh-CN', harness: harnessSettings(),
+  launcherRepository: defaultRepository, closeMode: 'ask'
 };
 let writes = Promise.resolve();
 let harnessWrites = Promise.resolve();
@@ -59,6 +68,7 @@ let pendingTool;
 let activeDocTask;
 let remoteSession;
 let manualEngineJob;
+let onlineRelease;
 const apiRequests = new Map();
 const environmentToken = process.env.HF_TOKEN?.trim() || '';
 let storedToken = '';
@@ -77,6 +87,14 @@ const documentedByRelease = new Map();
 const request = (url, options) => remoteSession.fetch(url, options);
 const testSessions = sessionStore(join(dataDir, 'test-sessions.json'), writeData);
 const uiLocales = ['zh-CN', 'en', 'ja'];
+const windowClose = manageWindowClose({
+  iconPath, getWindow: () => window, getSettings: () => settings, shouldQuit: () => closing, quit: () => app.quit(),
+  remember: async mode => {
+    settings.closeMode = mode;
+    await save();
+    publish();
+  }
+});
 
 function requestAsset(url, { headers, signal }) {
   signal.throwIfAborted();
@@ -405,6 +423,9 @@ async function load() {
 
   settings.harness = harnessSettings(settings.harness);
   if (!uiLocales.includes(settings.locale)) settings.locale = 'zh-CN';
+  settings.closeMode = closeMode(settings.closeMode);
+  try { settings.launcherRepository = launcherRepository(settings.launcherRepository); }
+  catch { settings.launcherRepository = defaultRepository; }
 
   const knownTags = [...new Set([...settings.installed, ...Object.keys(settings.engineRoots)])];
   settings.installed = (await Promise.all(knownTags.map(async tag =>
@@ -1086,16 +1107,35 @@ async function saveLaunchProfile({ profile, selectedModel }) {
 function bindHandlers() {
   const actions = {
     snapshot: () => ({ ...snapshot(), logs }),
-    'desktop-update:info': updater.info,
-    'desktop-update:inspect': updater.inspect,
-    'desktop-update:choose': async () => {
+    'launcher-update:info': updater.info,
+    'launcher-update:check': async () => {
+      const source = settings.launcherRepository;
+      onlineRelease = undefined;
+      const release = await checkLauncherRelease(request, source, app.getVersion());
+      if (settings.launcherRepository !== source) throw new Error('更新来源已修改，请重新检查。');
+      onlineRelease = release.status === 'available' ? { ...release, source } : undefined;
+      const { asset, ...publicRelease } = release;
+      return { ...publicRelease, size: asset?.size };
+    },
+    'launcher-update:download': version => {
+      if (onlineRelease?.version !== version || onlineRelease?.source !== settings.launcherRepository) {
+        throw new Error('请重新检查 GitHub Releases 的最新版本。');
+      }
+      return updater.downloadRelease(onlineRelease, requestAsset,
+        (phase, received, total) => send('desktop:launcher-update-progress', { phase, received, total }));
+    },
+    'launcher-update:stop-download': updater.stopDownload,
+    'launcher-update:releases': () => shell.openExternal(settings.launcherRepository + '/releases'),
+    'launcher:project': () => shell.openExternal(settings.launcherRepository),
+    'launcher-update:inspect': updater.inspect,
+    'launcher-update:choose': async () => {
       const chosen = await dialog.showOpenDialog(window, {
         properties: ['openFile'], filters: [{ name: 'Basalt Launcher ZIP', extensions: ['zip'] }]
       });
       if (!chosen.canceled) return updater.inspect(chosen.filePaths[0]);
     },
-    'desktop-update:cancel': updater.cancel,
-    'desktop-update:apply': updater.apply,
+    'launcher-update:cancel': updater.cancel,
+    'launcher-update:apply': updater.apply,
     'clipboard:write': value => clipboard.writeText(String(value ?? '').slice(0, 500000)),
     'release:check': () => checkReleases(true),
     'release:install': tag => installRelease(tag),
@@ -1148,6 +1188,14 @@ function bindHandlers() {
       publish();
       if (settings.autoCheck || settings.autoInstall) void checkReleases();
     },
+    'settings:launcher': async options => {
+      const repository = launcherRepository(options.launcherRepository || defaultRepository);
+      if (repository !== settings.launcherRepository) onlineRelease = undefined;
+      settings.launcherRepository = repository;
+      settings.closeMode = closeMode(options.closeMode);
+      await save();
+      publish();
+    },
     'settings:proxy': async options => {
       const next = proxySettings(options);
       await remoteSession.setProxy(proxyConfig(next));
@@ -1159,6 +1207,7 @@ function bindHandlers() {
       if (!uiLocales.includes(locale)) throw new Error('不支持此界面语言。');
       settings.locale = locale;
       await save();
+      windowClose.refreshTray();
       publish();
     },
     'settings:harness': options => updateHarnessSettings(previous => ({ ...previous, ...options })),
@@ -1221,7 +1270,7 @@ function bindHandlers() {
 
 function createWindow(isolatedServiceSession) {
   window = new BrowserWindow({
-    title: 'Basalt Launcher', width: 1280, height: 860, minWidth: 780, minHeight: 620,
+    title: 'Basalt Launcher', icon: iconPath, width: 1280, height: 860, minWidth: 780, minHeight: 620,
     backgroundColor: '#11151c', autoHideMenuBar: true, show: false,
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false
@@ -1230,6 +1279,7 @@ function createWindow(isolatedServiceSession) {
   serviceView = createServiceView(window, isolatedServiceSession, status => send('desktop:service-page-status', status));
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
+  window.on('close', windowClose.close);
   window.once('ready-to-show', () => {
     window.show();
     void updater.acknowledge().catch(error => log('更新确认失败：' + error.message + '\n'));
@@ -1244,7 +1294,8 @@ function createWindow(isolatedServiceSession) {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (window?.isMinimized()) window.restore(); window?.focus(); });
+  app.on('second-instance', windowClose.restore);
+  app.on('activate', windowClose.restore);
   app.whenReady().then(async () => {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     await load();
@@ -1272,6 +1323,7 @@ else {
       return transfer.promise;
     });
     manualEngineJob?.controller.abort();
-    void Promise.allSettled([stopService(), ...jobs, manualEngineJob?.promise, credentialWrites, writes, updater.cancel()]).finally(() => app.quit());
+    void Promise.allSettled([stopService(), ...jobs, manualEngineJob?.promise, credentialWrites, writes, updater.shutdown()]).finally(() => app.quit());
   });
+  app.on('will-quit', windowClose.destroy);
 }

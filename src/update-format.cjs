@@ -3,11 +3,12 @@ const { createReadStream, promises } = process.versions.electron ? require('orig
 const { lstat, readdir, stat } = promises;
 const { join } = require('node:path');
 
-const product = 'basalt-desktop';
-const releaseManifest = 'basalt-desktop-release.json';
-const executable = 'BasaltDesktop.exe';
+const product = 'basalt-launcher';
+const appName = 'BasaltLauncher';
+const releaseManifest = 'basalt-launcher-release.json';
+const executable = appName + '.exe';
 const packedApp = 'resources/app.asar';
-const updateHost = 'resources/BasaltUpdateHost.exe';
+const updateHost = 'resources/BasaltLauncherUpdateHost.exe';
 const maxPayload = 1536 * 1024 * 1024;
 const maxEntries = 4096;
 
@@ -101,6 +102,6 @@ async function verifyFile(path, file) {
 }
 
 module.exports = {
-  product, releaseManifest, executable, packedApp, updateHost, maxPayload, maxEntries,
+  product, appName, releaseManifest, executable, packedApp, updateHost, maxPayload, maxEntries,
   newerVersion, validateNotes, packagePath, validateManifest, hashFile, packedFiles, verifyFile
 };

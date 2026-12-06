@@ -5,13 +5,13 @@ $planData = Get-Content -LiteralPath $Plan -Raw -Encoding UTF8 | ConvertFrom-Jso
 $root = [IO.Path]::GetFullPath($planData.root)
 $work = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($Plan))
 $token = [IO.Path]::GetFileName($work)
-if ($token -notmatch '^\.basalt-update-[a-z0-9]{6,32}$' -or
+if ($token -notmatch '^\.basalt-launcher-update-[a-z0-9]{6,32}$' -or
     -not [string]::Equals([IO.Directory]::GetParent($work).FullName, $root, 'OrdinalIgnoreCase')) {
     throw 'Invalid update directory.'
 }
 $payload = Join-Path $work 'payload'
 $backup = Join-Path $work 'backup'
-$executable = Join-Path $root 'BasaltDesktop.exe'
+$executable = Join-Path $root 'BasaltLauncher.exe'
 $newProcess = $null
 $stopped = $false
 $backedUp = [Collections.Generic.List[object]]::new()
@@ -95,7 +95,7 @@ try {
         }
     }
 
-    $oldOrder = $planData.oldFiles | Sort-Object { if ($_ -ieq 'BasaltDesktop.exe') { 0 } else { 1 } }
+    $oldOrder = $planData.oldFiles | Sort-Object { if ($_ -ieq 'BasaltLauncher.exe') { 0 } else { 1 } }
     foreach ($relative in $oldOrder) {
         if (-not $known[$relative]) { continue }
         $target = Resolve-File $root $relative
@@ -103,7 +103,7 @@ try {
         Move-UpdateFile $target $saved
         $backedUp.Add(@{ target = $target; saved = $saved })
     }
-    $newOrder = $planData.files | Sort-Object { if ($_.path -ieq 'BasaltDesktop.exe') { 1 } else { 0 } }
+    $newOrder = $planData.files | Sort-Object { if ($_.path -ieq 'BasaltLauncher.exe') { 1 } else { 0 } }
     foreach ($file in $newOrder) {
         $target = Resolve-File $root $file.path
         $source = Resolve-File $payload $file.path
@@ -111,7 +111,7 @@ try {
         $installed.Add(@{ target = $target; source = $source })
     }
 
-    $newProcess = Start-Process -FilePath $executable -ArgumentList ('--basalt-update-ready=' + $token) -WorkingDirectory $root -PassThru
+    $newProcess = Start-Process -FilePath $executable -ArgumentList ('--basalt-launcher-update-ready=' + $token) -WorkingDirectory $root -PassThru
     $deadline = [DateTime]::UtcNow.AddSeconds(75)
     $ready = Join-Path $work 'ready'
     while ($true) {
