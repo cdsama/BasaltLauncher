@@ -1,0 +1,687 @@
+function createProfileEditor({ api, el, button, pill, toast, cleanError, findDocumentation }) {
+  const byId = id => document.getElementById(id);
+  const navigation = byId('profile-navigation');
+  const content = byId('profile-content');
+  const search = byId('profile-search');
+  const filter = byId('profile-filter');
+  const scope = byId('profile-scope');
+  const save = byId('profile-save');
+  const revert = byId('profile-revert');
+  const restart = byId('profile-restart');
+  let groups = [];
+  let active = 'binding';
+  let snapshot;
+  let draft;
+  let baseline;
+  let lastView;
+  let busy = false;
+  let selectedWhere = null;
+  let selectedPage = 'binding';
+  let navigationStamp;
+  const categoryState = new Map([['service', true]]);
+  const sections = [
+    ['service', '服务', ['binding', 'access', 'service', 'logging', 'diagnostics', 'mock']],
+    ['model', '模型', ['sampling', 'samplers', 'vision', 'vectors']],
+    ['performance', '性能', ['gpu', 'context', 'memory', 'prompt', 'drafting', 'slots']]
+  ];
+
+  function clone(value) {
+    return structuredClone(value);
+  }
+
+  function savedState() {
+    const { selectedModel, profile } = snapshot.settings;
+    return { selectedModel, profile };
+  }
+
+  function changed() {
+    return draft && JSON.stringify(draft) !== baseline;
+  }
+
+  function updateButtons() {
+    const dirty = changed();
+    const locked = busy || snapshot?.service.restarting;
+    byId('profile-dirty').hidden = !dirty;
+    save.disabled = !dirty || locked;
+    revert.disabled = !dirty || locked;
+    restart.disabled = locked || !snapshot?.settings.activeTag || snapshot.service.phase === 'stopping';
+    restart.lastElementChild.textContent = snapshot?.service.restarting ? '正在重启…' : '重启服务';
+    content.inert = Boolean(locked);
+  }
+
+  function resetDraft() {
+    const saved = savedState();
+    draft = clone(saved);
+    baseline = JSON.stringify(saved);
+  }
+
+  function option(label, value) {
+    const element = el('option', '', label);
+    element.value = value;
+    return element;
+  }
+
+  function fillScope() {
+    const selected = scope.value;
+    scope.replaceChildren(option('全局', ''),
+      ...snapshot.settings.models.map(model => option('模型 · ' + model.name, model.id)));
+    scope.value = snapshot.settings.models.some(model => model.id === selected) ? selected : '';
+  }
+
+  function update(state) {
+    snapshot = state;
+    updateButtons();
+    const stamp = JSON.stringify([savedState(), state.settings.models, state.settings.activeTag, state.launchConfig]);
+    if (stamp === lastView) return;
+    lastView = stamp;
+    if (!draft || !changed()) resetDraft();
+    fillScope();
+    renderWhere();
+    render();
+  }
+
+  function whereFor(field) {
+    return snapshot?.launchConfig.documentation?.where?.[field.key] || field.where;
+  }
+
+  function updateWhereButtons() {
+    for (const tag of byId('profile-where-tags').children) {
+      tag.setAttribute('aria-pressed', String(!selectedWhere || selectedWhere.has(tag.dataset.where)));
+    }
+  }
+
+  function renderWhere() {
+    const order = ['engine', 'server', 'entry', 'model entry', 'command line', 'basalt', 'basalt-bench', 'basalt-probe'];
+    const tags = [...new Set(groups.flatMap(group => group[3].flatMap(whereFor)))].sort((a, b) =>
+      (order.indexOf(a) < 0 ? order.length : order.indexOf(a)) - (order.indexOf(b) < 0 ? order.length : order.indexOf(b)));
+    const holder = byId('profile-where-tags');
+    holder.replaceChildren(...tags.map(tag => {
+      const toggle = button(tag, 'ghost');
+      toggle.dataset.where = tag;
+      toggle.addEventListener('click', () => {
+        selectedWhere ??= new Set(tags);
+        if (selectedWhere.has(tag)) selectedWhere.delete(tag);
+        else selectedWhere.add(tag);
+        updateWhereButtons();
+        refreshFilters();
+      });
+      return toggle;
+    }));
+    updateWhereButtons();
+  }
+
+  function hasValue(value) {
+    return Array.isArray(value) ? value.length > 0 : value != null && String(value).trim() !== '';
+  }
+
+  function currentValue(field) {
+    const { key } = field;
+    let value;
+    let inherited = false;
+    if (field.type === 'model') {
+      value = snapshot.settings.models.find(model => model.id === draft.selectedModel)?.name;
+    } else if (field.type === 'secret') {
+      value = snapshot.launchConfig.apiKeyReadError ? '读取失败' : snapshot.launchConfig.hasApiKey ? '已加密保存' : undefined;
+    } else {
+      value = blockFor(field, false)?.[key];
+      if (!hasValue(value) && scope.value && ['entry', 'engine'].includes(field.scope)) {
+        value = draft.profile.engine[key];
+        inherited = hasValue(value);
+      }
+    }
+    return { value, inherited };
+  }
+
+  function otherOverrides(field) {
+    if (field.type === 'model' || !['model', 'entry', 'engine'].includes(field.scope)) return [];
+    const selected = scope.value || (field.scope === 'model' ? draft.selectedModel : '');
+    return snapshot.settings.models.filter(model =>
+      model.id !== selected && hasValue(draft.profile.models[model.id]?.[field.key]));
+  }
+
+  function configured(field) {
+    return hasValue(currentValue(field).value) || otherOverrides(field).length > 0 ||
+      (field.type === 'model' && draft.profile.extraModels.length > 0);
+  }
+
+  function setCurrent(field, target) {
+    const { defaultValue } = field;
+    const { value, inherited } = currentValue(field);
+    const present = hasValue(value);
+    target.classList.toggle('is-set', present);
+    target.closest('.profile-parameter').classList.toggle('is-set', configured(field));
+    if (present) {
+      const label = Array.isArray(value) ? value.join('、') : value === true ? 'On' : value === false ? 'Off' : String(value);
+      target.textContent = inherited ? '继承全局 · ' + label : label;
+    } else {
+      if (field.type === 'config') target.textContent = '默认 · ' + snapshot.launchConfig.file;
+      else target.textContent = defaultValue === '无' || field.type === 'model' ? '未设置' : '默认 · ' + defaultValue;
+    }
+  }
+
+  function blockFor(field, create = true) {
+    const profile = draft.profile;
+    const id = scope.value || (field.scope === 'model' ? draft.selectedModel : '');
+    if (id && ['model', 'entry', 'engine'].includes(field.scope)) {
+      if (create) profile.models[id] ??= {};
+      return profile.models[id];
+    }
+    if (field.scope === 'model') return undefined;
+    return profile[field.scope === 'entry' ? 'engine' : field.scope];
+  }
+
+  function appendDetails(row, field) {
+    const details = el('dl', 'profile-detail');
+    const current = el('dd', 'profile-current');
+    for (const [label, value] of [
+      ['当前值', current], ['默认值', el('dd', '', field.defaultValue)], ['可选值或范围', el('dd', '', field.range)]
+    ]) {
+      const cell = el('div');
+      cell.append(el('dt', '', label), value);
+      details.append(cell);
+    }
+    row.append(details);
+    setCurrent(field, current);
+    return current;
+  }
+
+  function board(id, width) {
+    const select = el('select');
+    select.id = id;
+    if (width) select.classList.add(width);
+    return select;
+  }
+
+  function mainModelControls(field, group) {
+    const select = board('profile-primary-model');
+    select.setAttribute('aria-label', field.key);
+    select.append(option('未设置', ''), ...snapshot.settings.models.map(model =>
+      option(model.name + (model.missing ? '（文件丢失）' : ''), model.id)));
+    select.value = draft.selectedModel;
+    select.addEventListener('change', () => chooseModel(select.value));
+    const clear = button('清除', 'ghost');
+    clear.disabled = !draft.selectedModel;
+    clear.setAttribute('aria-label', '清除 model');
+    clear.addEventListener('click', () => chooseModel(''));
+    group.append(select, clear);
+  }
+
+  function chooseModel(id) {
+    draft.selectedModel = id;
+    draft.profile.extraModels = draft.profile.extraModels.filter(model => model !== id);
+    updateButtons();
+    render();
+    byId('profile-primary-model')?.focus();
+  }
+
+  function extraModels() {
+    const models = snapshot.settings.models.filter(model => model.id !== draft.selectedModel);
+    if (!models.length) return null;
+    const box = el('details', 'profile-extra');
+    const included = draft.profile.extraModels;
+    box.open = included.length > 0;
+    box.append(el('summary', '', '附加模型（多模型路由）'));
+    for (const model of models) {
+      const label = el('label', 'profile-checkbox');
+      const input = el('input');
+      input.type = 'checkbox';
+      input.checked = included.includes(model.id);
+      input.addEventListener('change', () => {
+        draft.profile.extraModels = input.checked ? [...draft.profile.extraModels, model.id]
+          : draft.profile.extraModels.filter(id => id !== model.id);
+        updateButtons();
+        updateMarks();
+        box.closest('.profile-parameter').classList.toggle('is-set', Boolean(draft.selectedModel) || draft.profile.extraModels.length > 0);
+        if (filter.checked && !draft.selectedModel && !draft.profile.extraModels.length) renderContent();
+      });
+      label.append(input, el('span', '', model.name + (model.missing ? '（文件丢失）' : '')));
+      box.append(label);
+    }
+    return box;
+  }
+
+  async function saveKey(value, controls) {
+    for (const element of controls) element.disabled = true;
+    try {
+      await api['profile:api-key'](value);
+      toast(value ? '访问密钥已加密保存' : '已清除访问密钥');
+    } catch (error) { toast(cleanError(error), true); }
+    finally {
+      if (controls[0].isConnected) renderContent();
+    }
+  }
+
+  function secretControls(group) {
+    const input = el('input');
+    input.type = 'password';
+    input.autocomplete = 'new-password';
+    input.placeholder = '输入新的访问密钥';
+    input.setAttribute('aria-label', 'api-key');
+    const apply = button('保存密钥', 'secondary');
+    const clear = button('清除', 'ghost');
+    clear.disabled = !snapshot.launchConfig.hasApiKey && !snapshot.launchConfig.apiKeyReadError;
+    apply.addEventListener('click', () => {
+      const value = input.value.trim();
+      if (value) void saveKey(value, [input, apply, clear]);
+      else input.focus();
+    });
+    clear.setAttribute('aria-label', '清除 api-key');
+    clear.addEventListener('click', () => void saveKey('', [input, apply, clear]));
+    group.append(input, apply, clear);
+  }
+
+  function controlFor(field, value) {
+    const select = field.type === 'flag' || (field.type === 'choice' && !field.prefix);
+    let control;
+    if (select) {
+      control = board('config-' + field.key);
+      control.append(option('使用默认 / 全局', ''));
+      if (field.type === 'flag') control.append(option('On', 'true'), option('Off', 'false'));
+      else control.append(...field.options.map(item => option(item, item)));
+      if (value != null && ![...control.options].some(item => item.value === String(value))) {
+        control.append(option(String(value), String(value)));
+      }
+      control.value = value == null ? '' : String(value);
+    } else if (field.type === 'list') {
+      control = el('textarea');
+      control.rows = 2;
+      control.placeholder = '每行一项，留空使用默认';
+      control.value = Array.isArray(value) ? value.join('\n') : value ?? '';
+    } else {
+      control = el('input');
+      control.type = 'text';
+      if (['number', 'integer'].includes(field.type)) control.inputMode = field.type === 'number' ? 'decimal' : 'numeric';
+      control.placeholder = field.options?.join(' / ') || '留空使用默认';
+      control.value = value ?? '';
+    }
+    control.setAttribute('aria-label', field.key);
+    control.dataset.parameter = field.key;
+    return control;
+  }
+
+  function autocomplete(input, field) {
+    const wrapper = el('div', 'profile-completion');
+    const list = el('div', 'profile-suggestions');
+    list.id = 'suggestions-' + field.key;
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', field.key + ' 候选值');
+    input.autocomplete = 'off';
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-autocomplete', 'list');
+    input.setAttribute('aria-controls', list.id);
+    wrapper.append(input, list);
+    let matches = [];
+    let selected = -1;
+
+    function select(index) {
+      selected = index;
+      [...list.children].forEach((choice, position) => choice.setAttribute('aria-selected', position === index));
+      if (index >= 0) input.setAttribute('aria-activedescendant', list.children[index].id);
+      else input.removeAttribute('aria-activedescendant');
+    }
+
+    function close() {
+      list.hidden = true;
+      input.setAttribute('aria-expanded', 'false');
+      select(-1);
+    }
+
+    function apply(value) {
+      input.value = field.prefix && value.startsWith(field.prefix) ? field.prefix : value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      close();
+    }
+
+    function suggest() {
+      if (input.disabled) return;
+      const query = input.value.trim().toLowerCase();
+      matches = field.options.filter(value => value.toLowerCase().startsWith(query));
+      list.replaceChildren(...matches.map((value, index) => {
+        const choice = el('div', '', value);
+        choice.id = list.id + '-' + index;
+        choice.setAttribute('role', 'option');
+        choice.addEventListener('mousedown', event => event.preventDefault());
+        choice.addEventListener('click', () => apply(value));
+        return choice;
+      }));
+      list.hidden = !matches.length;
+      input.setAttribute('aria-expanded', String(!list.hidden));
+      select(-1);
+    }
+
+    input.addEventListener('focus', suggest);
+    input.addEventListener('input', suggest);
+    input.addEventListener('blur', close);
+    input.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        if (list.hidden) suggest();
+        if (list.hidden) return;
+        event.preventDefault();
+        const step = event.key === 'ArrowDown' ? 1 : -1;
+        select(selected < 0 ? (step === 1 ? 0 : matches.length - 1) : (selected + step + matches.length) % matches.length);
+      } else if (!list.hidden && event.key === 'Escape') {
+        event.preventDefault();
+        close();
+      } else if (!list.hidden && (event.key === 'Enter' || (event.key === 'Tab' && !event.shiftKey))) {
+        const value = matches[selected] ?? (input.value.trim() && matches.length === 1 ? matches[0] : '');
+        if (!value) return;
+        if (event.key === 'Enter') event.preventDefault();
+        apply(value);
+      }
+    });
+    close();
+    return wrapper;
+  }
+
+  function standardControls(field, group, current) {
+    const { key, type } = field;
+    const existing = blockFor(field, false)?.[key];
+    const control = controlFor(field, existing);
+    const clear = button('清除', 'ghost');
+    clear.setAttribute('aria-label', '清除 ' + key);
+    clear.disabled = existing == null;
+    const write = () => {
+      const rawValue = control.value.trim();
+      const block = blockFor(field, Boolean(rawValue));
+      if (block) {
+        if (!rawValue) delete block[key];
+        else if (type === 'flag') block[key] = control.value === 'true';
+        else if (type === 'list') block[key] = rawValue.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+        else block[key] = rawValue;
+      }
+      clear.disabled = !hasValue(block?.[key]);
+      setCurrent(field, current);
+      updateButtons();
+      updateMarks();
+    };
+    const refreshFiltered = () => {
+      if (filter.checked && !configured(field)) renderContent();
+    };
+    control.addEventListener(control.tagName === 'SELECT' ? 'change' : 'input', write);
+    control.addEventListener('blur', refreshFiltered);
+    clear.addEventListener('click', () => {
+      control.value = '';
+      write();
+      refreshFiltered();
+      if (control.isConnected) control.focus();
+      else filter.focus({ preventScroll: true });
+    });
+    if (field.scope === 'model' && !blockFor(field, false) && !scope.value && !draft.selectedModel) control.disabled = true;
+    group.append(control.tagName === 'INPUT' && field.options?.length ? autocomplete(control, field) : control, clear);
+  }
+
+  function importControls(field, group, current) {
+    const importButton = button('导入 JSON', 'secondary');
+    const clear = button('清除', 'ghost');
+    clear.disabled = !draft.profile.cli.config;
+    clear.setAttribute('aria-label', '清除 config');
+    clear.addEventListener('click', () => {
+      delete draft.profile.cli.config;
+      clear.disabled = true;
+      setCurrent(field, current);
+      updateButtons();
+      updateMarks();
+      if (filter.checked && !configured(field)) renderContent();
+    });
+    importButton.addEventListener('click', async () => {
+      if (changed() && !window.confirm('导入将替换当前未保存的草稿，继续导入？')) return;
+      await perform(async () => {
+        if (!await api['profile:import']()) return;
+        await refreshDraft();
+        toast('已导入 Basalt 配置');
+      });
+    });
+    group.append(importButton, clear);
+  }
+
+  function renderRow(field) {
+    const row = el('article', 'profile-parameter');
+    row.dataset.key = field.key;
+    const title = el('div', 'profile-parameter-heading');
+    const name = el('code', '', field.key);
+    title.append(name);
+    title.append(...whereFor(field).map(tag => pill(tag)));
+    const docs = snapshot.launchConfig.documentation;
+    const matches = docs?.matches[field.key];
+    if (matches?.length) {
+      name.title = '文档位置\n' + matches.join('\n');
+      const link = button('查看文档', 'ghost', 'book-open');
+      link.classList.add('profile-doc-link');
+      link.setAttribute('aria-label', '查看 ' + field.key + ' 的文档');
+      link.addEventListener('click', () => findDocumentation(field.key, matches));
+      title.append(link);
+    } else if (field.mainOnly) {
+      const label = !snapshot.settings.activeTag ? 'main 新增'
+        : docs?.status === 'available' ? '当前发行版文档未列出'
+          : docs?.status === 'partial' ? '发行版文档检查不完整' : '发行版文档不可用';
+      title.append(pill(label, 'amber'));
+    }
+    row.append(title, el('p', 'profile-description', field.description));
+    const current = appendDetails(row, field);
+    const overrides = otherOverrides(field);
+    if (overrides.length) {
+      const links = el('div', 'profile-overrides actions');
+      links.append(el('span', '', '模型设置'));
+      for (const model of overrides) {
+        const link = button(model.name, 'ghost');
+        link.title = '查看 ' + model.name + ' 的 ' + field.key;
+        link.addEventListener('click', () => {
+          scope.value = model.id;
+          render();
+          [...content.querySelectorAll('[data-key]')].find(item => item.dataset.key === field.key)?.scrollIntoView({ block: 'nearest' });
+        });
+        links.append(link);
+      }
+      row.append(links);
+    }
+    const controls = el('div', 'profile-control actions');
+    if (field.type === 'model') mainModelControls(field, controls);
+    else if (field.type === 'secret') secretControls(controls);
+    else if (field.type === 'config') importControls(field, controls, current);
+    else standardControls(field, controls, current);
+    row.append(controls);
+    const extras = field.type === 'model' && extraModels();
+    if (extras) row.append(extras);
+    return row;
+  }
+
+  function advancedEditor() {
+    const panel = el('div', 'inset form-panel');
+    const area = el('textarea');
+    area.rows = 16;
+    area.spellcheck = false;
+    area.setAttribute('aria-label', '启动配置 JSON');
+    area.value = JSON.stringify(draft.profile, null, 2);
+    const apply = button('应用到草稿', 'secondary');
+    apply.addEventListener('click', () => {
+      try {
+        const proposed = JSON.parse(area.value);
+        const isBlock = value => value && typeof value === 'object' && !Array.isArray(value);
+        if (!isBlock(proposed) || ['server', 'engine', 'models', 'cli'].some(key => !isBlock(proposed[key])) ||
+            !Array.isArray(proposed.extraModels) || Object.values(proposed.models).some(value => !isBlock(value))) {
+          throw new Error('JSON 须包含 server、engine、models、cli 四个对象及 extraModels 数组。');
+        }
+        draft.profile = { schema: 2, server: proposed.server, engine: proposed.engine, models: proposed.models,
+          cli: proposed.cli, extraModels: proposed.extraModels };
+        updateButtons();
+        updateMarks();
+        toast('已应用到草稿');
+      } catch (error) { toast(cleanError(error), true); }
+    });
+    panel.append(el('p', '', 'models 以模型库 ID 为键。API 密钥由系统凭据存储管理。'), area, apply);
+    return panel;
+  }
+
+  function groupHeading(label, count) {
+    const heading = el('div', 'profile-group-heading');
+    heading.append(el('h2', '', label), el('small', '', count));
+    return heading;
+  }
+
+  function matchesFilter(field, query) {
+    return (!selectedWhere || whereFor(field).some(tag => selectedWhere.has(tag))) &&
+      (!filter.checked || configured(field)) && (!query ||
+        [field.key, field.range, field.description, field.defaultValue].join(' ').toLowerCase().includes(query));
+  }
+
+  function groupMatches(group, query) {
+    return group[3].some(field => matchesFilter(field, query));
+  }
+
+  function renderContent() {
+    if (!snapshot || !groups.length) return;
+    const query = search.value.trim().toLowerCase();
+    if (active === 'json') {
+      content.replaceChildren(groupHeading('高级 JSON', ''), advancedEditor());
+      return;
+    }
+    const page = groups.find(([key]) => key === active) || groups[0];
+    const all = active === 'search' || active === 'changed';
+    const matches = (all ? groups.flatMap(group => group[3]) : page[3]).filter(field => matchesFilter(field, query));
+    content.replaceChildren(groupHeading(active === 'search' ? '搜索结果' : all ? '全部已修改' : page[1], matches.length + ' 项'),
+      ...matches.map(renderRow));
+    if (!matches.length) content.append(el('p', 'profile-no-results', '没有匹配的参数。'));
+  }
+
+  function updateMarks() {
+    if (filter.checked) renderNavigation();
+    const counts = new Map(groups.map(([id, , , fields]) => [id, fields.filter(configured).length]));
+    for (const link of navigation.querySelectorAll('[data-profile-page]')) {
+      const id = link.dataset.profilePage;
+      const count = id === 'changed' ? [...counts.values()].reduce((sum, value) => sum + value, 0) : counts.get(id) || 0;
+      link.classList.toggle('is-set', count > 0);
+      link.lastChild.textContent = count || '';
+    }
+    for (const category of navigation.querySelectorAll('[data-profile-category]')) {
+      category.classList.toggle('is-set', Boolean(category.querySelector('button.is-set')));
+    }
+  }
+
+  function renderNavigation() {
+    if (!snapshot || !groups.length) return;
+    const query = search.value.trim().toLowerCase();
+    const matching = new Set(groups.filter(group => groupMatches(group, query)).map(([id]) => id));
+    const stamp = JSON.stringify([active, Boolean(query), filter.checked, [...matching]]);
+    if (navigationStamp === stamp) return;
+    navigationStamp = stamp;
+    for (const category of navigation.querySelectorAll('[data-profile-category]')) categoryState.set(category.dataset.profileCategory, category.open);
+
+    function tab(id, text) {
+      const link = button(text, 'ghost');
+      link.classList.toggle('active', active === id);
+      if (active === id) link.setAttribute('aria-current', 'page');
+      link.dataset.profilePage = id;
+      link.append(el('small', 'profile-count'));
+      link.addEventListener('click', () => {
+        active = id;
+        if (groups.some(group => group[0] === id)) selectedPage = id;
+        render();
+        navigation.querySelector('[aria-current]')?.focus();
+      });
+      return link;
+    }
+
+    function category(id, label, entries) {
+      if (!entries.length) return null;
+      const block = el('details', 'profile-category');
+      block.dataset.profileCategory = id;
+      block.open = categoryState.get(id) ?? (id !== 'unmatched' && entries.some(([key]) => key === active));
+      const title = el('summary', '', label);
+      const items = el('div', 'profile-category-items');
+      items.append(...entries.map(([key, title]) => tab(key, title)));
+      block.append(title, items);
+      return block;
+    }
+
+    const menu = [];
+    if (query) menu.push(tab('search', '搜索结果'));
+    if (filter.checked) menu.push(tab('changed', '全部已修改'));
+    const grouped = new Set(sections.flatMap(([, , keys]) => keys));
+    for (const [id, title, keys] of [...sections, ['other', '其他', groups.filter(([id]) => !grouped.has(id)).map(([id]) => id)]]) {
+      const block = category(id, title, groups.filter(([key]) => matching.has(key) && keys.includes(key)));
+      if (block) menu.push(block);
+    }
+    const unmatched = category('unmatched', '未匹配分类', groups.filter(([key]) => !matching.has(key)));
+    if (unmatched) menu.push(unmatched);
+    if (!filter.checked && !query) menu.push(tab('json', '高级 JSON'));
+    navigation.replaceChildren(...menu);
+  }
+
+  function render() {
+    updateButtons();
+    renderNavigation();
+    updateMarks();
+    renderContent();
+  }
+
+  function refreshFilters() {
+    const query = search.value.trim().toLowerCase();
+    if (query) active = 'search';
+    else if (active === 'search') active = filter.checked ? 'changed' : selectedPage;
+    const page = groups.find(([key]) => key === active);
+    if (page && !groupMatches(page, query)) {
+      const first = groups.find(group => groupMatches(group, query));
+      if (first) active = first[0];
+    }
+    render();
+  }
+
+  search.addEventListener('input', refreshFilters);
+  byId('profile-where-all').addEventListener('click', () => {
+    selectedWhere = null;
+    updateWhereButtons();
+    refreshFilters();
+  });
+  byId('profile-where-none').addEventListener('click', () => {
+    selectedWhere = new Set();
+    updateWhereButtons();
+    refreshFilters();
+  });
+  filter.addEventListener('change', () => {
+    if (filter.checked) active = 'changed';
+    else if (active === 'changed') active = selectedPage;
+    refreshFilters();
+  });
+  scope.addEventListener('change', render);
+
+  async function refreshDraft() {
+    const latest = await api.snapshot();
+    snapshot = latest;
+    resetDraft();
+    lastView = null;
+    update(latest);
+  }
+
+  async function perform(operation) {
+    if (busy) return;
+    busy = true;
+    updateButtons();
+    try { await operation(); }
+    catch (error) { toast(cleanError(error), true); }
+    finally {
+      busy = false;
+      updateButtons();
+    }
+  }
+
+  async function persistDraft() {
+    await api['profile:save'](draft);
+    await refreshDraft();
+    toast('启动配置已保存');
+  }
+
+  save.addEventListener('click', () => void perform(persistDraft));
+  restart.addEventListener('click', () => void perform(async () => {
+    if (changed()) await persistDraft();
+    await api['service:restart']();
+  }));
+  revert.addEventListener('click', () => {
+    resetDraft();
+    render();
+  });
+
+  void api['profile:catalog']().then(result => { groups = result; renderWhere(); render(); })
+    .catch(error => { content.replaceChildren(el('p', 'error inset', cleanError(error))); });
+  return { update };
+}

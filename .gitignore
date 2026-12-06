@@ -1,0 +1,54 @@
+# Dependencies, environments and generated output
+node_modules/
+dist/
+out/
+coverage/
+.npm-cache/
+.electron-cache/
+.test-data/
+.venv/
+__pycache__/
+
+# Basalt Launcher user data and local inference assets
+/.basalt-launcher-data/
+/.basalt-desktop-data/
+/data/
+/engines/
+/downloads/
+/models/
+/Basalt Models/
+launcher.json
+basalt-config.json
+test-sessions.json
+transfers.json
+desktop-update-result.json
+.basalt-update-*/
+launch-profiles-backup-*.json
+huggingface-token.bin
+running-service-key
+service-key*.bin
+*.basalt
+*.gguf
+*.safetensors
+*.partial
+*.part
+*.zip
+*.tar.gz
+
+# Local credentials and machine settings
+.env
+.env.*
+!.env.example
+.npmrc
+*.pem
+*.key
+*.pfx
+*.p12
+.idea/
+.vscode/
+.codex/
+.agents/
+*.log
+*.tmp
+.DS_Store
+Thumbs.db

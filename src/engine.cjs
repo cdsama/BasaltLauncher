@@ -1,0 +1,306 @@
+const { spawn } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
+const { stat, readdir, mkdir, rm, rename, writeFile } = require('node:fs/promises');
+const { createServer } = require('node:net');
+const { delimiter, join } = require('node:path');
+const { performance } = require('node:perf_hooks');
+const { setTimeout: delay } = require('node:timers/promises');
+const { buildTestBody, normalizeToolLimits } = require('./test-request.cjs');
+
+const windows = process.platform === 'win32';
+const binary = windows ? 'basalt.exe' : 'basalt';
+
+async function isFile(path) {
+  try { return (await stat(path)).isFile(); } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+function run(program, args, { cwd, log, signal, timeout, env, capture = Infinity } = {}) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    let expired = false;
+    const child = spawn(program, args, {
+      cwd, env, windowsHide: true, shell: false, detached: !windows, stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const abort = () => { void terminate(child); };
+    signal?.addEventListener('abort', abort, { once: true });
+    const timer = timeout && setTimeout(() => { expired = true; abort(); }, timeout);
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout = (stdout + chunk).slice(-capture); log?.(chunk); });
+    child.stderr.setEncoding('utf8').on('data', chunk => { stderr = (stderr + chunk).slice(-capture); log?.(chunk); });
+    child.once('error', reject);
+    child.once('close', (code, endingSignal) => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) reject(signal.reason);
+      else if (expired) reject(new Error(program + ' 执行超时。'));
+      else if (code === 0) resolve(stdout);
+      else reject(new Error((stderr || stdout).trim().slice(-1800) || program + ' 退出，状态 ' + (code ?? endingSignal)));
+    });
+  });
+}
+
+async function engineEnvironment() {
+  if (!windows) return undefined;
+  const roots = [process.env.CUDA_PATH, ...Object.entries(process.env)
+    .filter(([key]) => /^CUDA_PATH_V13_/i.test(key)).map(([, value]) => value)].filter(Boolean);
+  const runtimePaths = [];
+  for (const root of new Set(roots)) {
+    for (const directory of [join(root, 'bin', 'x64'), join(root, 'bin')]) {
+      if (await isFile(join(directory, 'cublas64_13.dll'))) runtimePaths.push(directory);
+    }
+  }
+  if (!runtimePaths.length) return undefined;
+  const env = { ...process.env };
+  const key = Object.keys(env).find(name => name.toLowerCase() === 'path') || 'Path';
+  env[key] = [...runtimePaths, env[key] || ''].join(delimiter);
+  return env;
+}
+
+async function terminate(child) {
+  if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (windows) {
+    const utility = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    await new Promise(resolve => {
+      const killer = spawn(utility, ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      killer.once('error', () => { child.kill(); resolve(); });
+      killer.once('exit', code => {
+        if (code !== 0) child.kill();
+        resolve();
+      });
+    });
+    return;
+  }
+  try { process.kill(-child.pid, 'SIGTERM'); } catch { return; }
+  await delay(1800);
+  try { process.kill(-child.pid, 'SIGKILL'); } catch { /* The process group has exited. */ }
+}
+
+async function executableIn(root) {
+  const executable = join(root, 'bin', binary);
+  return await isFile(executable) && await isFile(join(root, 'requirements.txt')) ? executable : null;
+}
+
+async function extractRelease(archive, destination, signal, log) {
+  const staging = destination + '.staging';
+  const tar = windows ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+  await rm(staging, { recursive: true, force: true });
+  await mkdir(staging, { recursive: true });
+  try {
+    const entries = (await run(tar, ['-tf', archive], { signal, timeout: 120000 })).split(/\r?\n/).filter(Boolean);
+    if (!entries.length || entries.some(entry => {
+      const name = entry.replaceAll('\\', '/');
+      return name.startsWith('/') || /^[A-Za-z]:/.test(name) || name.split('/').includes('..');
+    })) throw new Error('发行包目录结构无效。');
+    await run(tar, ['-xf', archive, '-C', staging], { signal, log, timeout: 180000 });
+    let root = staging;
+    if (!await executableIn(root)) {
+      const contents = await readdir(staging, { withFileTypes: true });
+      for (const entry of contents) {
+        if (entry.isDirectory() && await executableIn(join(staging, entry.name))) {
+          root = join(staging, entry.name);
+          break;
+        }
+      }
+    }
+    if (!await executableIn(root)) throw new Error('发行包中缺少 bin/basalt 或 requirements.txt。');
+    signal.throwIfAborted();
+    await rename(root, destination);
+    return join(destination, 'bin', binary);
+  } finally { await rm(staging, { recursive: true, force: true }); }
+}
+
+async function findPython(customPath, signal) {
+  const candidates = customPath ? [[customPath, []]] : windows
+    ? [['py.exe', ['-3']], ['python.exe', []]]
+    : [['python3', []], ['python3.12', []], ['python3.13', []], ['python3.14', []]];
+  for (const [exe, prefix] of candidates) {
+    try {
+      const output = await run(exe, [...prefix, '-c', 'import sys; print(int(sys.version_info >= (3,12)))'],
+        { signal, timeout: 7000 });
+      if (output.trim() === '1') return [exe, prefix];
+    } catch { signal?.throwIfAborted(); }
+  }
+  throw new Error('找不到 Python 3.12 或更高版本。安装 Python 后重试，或在设置中选择 python 可执行文件。');
+}
+
+async function preparePython(root, customPath, signal, log) {
+  const environment = join(root, '.venv');
+  const python = windows ? join(environment, 'Scripts', 'python.exe') : join(environment, 'bin', 'python');
+  const ready = join(environment, '.basalt-desktop-ready');
+  if (await isFile(python) && await isFile(ready)) return;
+  const [program, prefix] = await findPython(customPath, signal);
+  log('正在初始化 Basalt 的 Python 环境…\n');
+  await run(program, [...prefix, '-m', 'venv', environment], { cwd: root, signal, log, timeout: 120000 });
+  await run(python, ['-m', 'pip', '--disable-pip-version-check', 'install', '-r', 'requirements.txt'],
+    { cwd: root, signal, log, timeout: 900000 });
+  await writeFile(ready, '');
+}
+
+function checkPort(host, port) {
+  return new Promise((resolve, reject) => {
+    const socket = createServer();
+    socket.once('error', error => reject(new Error(
+      error.code === 'EADDRINUSE' ? '端口 ' + port + ' 已被占用。请更换端口。' : '无法监听端口 ' + port + ' · ' + error.code)));
+    socket.listen({ host, port, exclusive: true }, () => socket.close(resolve));
+  });
+}
+
+async function apiJson(runtime, path, signal) {
+  const response = await fetch(runtime.url + path, {
+    headers: runtime.apiHeaders, signal: AbortSignal.any([signal, AbortSignal.timeout(2100)]), redirect: 'error'
+  });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  return response.json();
+}
+
+async function readServiceMetrics(runtime) {
+  const metrics = await apiJson(runtime, '/metrics', runtime.controller.signal);
+  const gpu = metrics.hardware?.gpus?.[0];
+  const vram = Number.isFinite(gpu?.mem_used) && gpu.mem_used >= 0 && Number.isFinite(gpu.mem_total) && gpu.mem_total > 0
+    ? { name: gpu.name || '', used: gpu.mem_used, total: gpu.mem_total } : null;
+  const rawLimit = metrics.engine?.max_context;
+  const contextLimit = Number.isSafeInteger(rawLimit) && rawLimit > 0 ? rawLimit : null;
+  return { vram, contextLimit };
+}
+
+async function watchEngine(runtime, update) {
+  const { signal } = runtime.controller;
+  let misses = 0;
+  while (!signal.aborted) {
+    try {
+      const modelsResponse = await apiJson(runtime, '/v1/models', signal);
+      const models = modelsResponse.data ?? modelsResponse.models ?? [];
+      const statusOf = item => typeof item.status === 'string' ? item.status : item.status?.value;
+      const model = models.find(item => item.id === runtime.configuredAlias) || models[0];
+      if (!model) throw new Error('模型列表中没有当前模型。');
+      runtime.alias = model.id;
+      const health = await apiJson(runtime, '/health', signal).catch(() => ({}));
+      signal.throwIfAborted();
+      const status = statusOf(model);
+      const ready = !['starting', 'failed', 'loading'].includes(status)
+        && (health.loaded !== false || runtime.lazy || status === 'loaded');
+      const healthyModel = health.loaded === true && !health.loading
+        ? models.find(item => item.id === health.model) || (!health.model && models.length === 1 ? model : null) : null;
+      const loaded = healthyModel || models.find(item => statusOf(item) === 'loaded');
+      runtime.loadedAlias = loaded?.id || '';
+      update({
+        phase: status === 'failed' ? 'error' : ready ? 'running' : 'loading',
+        reachable: true,
+        loadedModel: runtime.loadedAlias,
+        detail: status === 'failed' ? String(model.status?.error ?? model.error?.message ?? model.error ?? '模型检查失败，请查看日志。') : '',
+        load: Number.isFinite(health.load?.percent) ? health.load.percent : null
+      });
+      misses = 0;
+    } catch {
+      if (signal.aborted) return;
+      if (++misses >= 3) {
+        runtime.loadedAlias = '';
+        update({ phase: 'loading', loadedModel: '', detail: '正在等待 Basalt API 响应。', load: null });
+      }
+    }
+    await delay(1400, null, { signal }).catch(() => {});
+  }
+}
+
+async function streamTest(runtime, input, signal, emit) {
+  const body = await buildTestBody(runtime, input, signal);
+  const started = performance.now();
+  let first = null;
+  let output = '';
+  let reasoning = '';
+  let usage;
+  let finish;
+  const toolCalls = new Map();
+  const { maxToolReply, maxToolArgKi } = normalizeToolLimits(input.toolLimits);
+  const maxArgumentChars = maxToolArgKi * 1024;
+  let omittedToolCalls = false;
+  const response = await fetch(runtime.url + '/v1/chat/completions', {
+    method: 'POST', headers: { ...runtime.apiHeaders, 'Content-Type': 'application/json' }, signal, redirect: 'error', body
+  });
+  if (!response.ok) throw new Error(('HTTP ' + response.status + ' · ' + await response.text()).slice(0, 900));
+  if (!response.body) throw new Error('Basalt 未返回流式响应。');
+  let buffer = '';
+  const decoder = new TextDecoder();
+  function consume(line) {
+    if (!line.startsWith('data:')) return;
+    const value = line.slice(5).trim();
+    if (!value || value === '[DONE]') return;
+    const data = JSON.parse(value);
+    if (data.error) throw new Error(data.error.message || String(data.error));
+    const choice = data.choices?.[0];
+    const delta = choice?.delta;
+    const content = delta?.content || '';
+    const thought = delta?.reasoning_content || delta?.reasoning || '';
+    const fragments = Array.isArray(delta?.tool_calls) ? delta.tool_calls : [];
+    for (const [position, call] of fragments.entries()) {
+      if (!call || typeof call !== 'object') continue;
+      const index = Number.isSafeInteger(call.index) && call.index >= 0 ? call.index : position;
+      if (!toolCalls.has(index)) {
+        if (toolCalls.size >= maxToolReply) { omittedToolCalls = true; continue; }
+        toolCalls.set(index, { id: '', type: 'function', function: { name: '', arguments: '' } });
+      }
+      const item = toolCalls.get(index);
+      if (item.problem) continue;
+      if (typeof call.id === 'string' && call.id !== item.id) item.id += call.id;
+      if (typeof call.function?.name === 'string' && call.function.name !== item.function.name) item.function.name += call.function.name;
+      const nextArgs = typeof call.function?.arguments === 'string' ? call.function.arguments : '';
+      if (item.id.length > 128 || item.function.name.length > 64 || item.function.arguments.length + nextArgs.length > maxArgumentChars) {
+        item.problem = 'Tool call exceeds the configured argument limit. Split the action into smaller calls.';
+        item.id = item.id.slice(0, 128);
+        item.function.name = item.function.name.slice(0, 64);
+        item.function.arguments = '{}';
+      } else item.function.arguments += nextArgs;
+    }
+    if (content || thought) {
+      first ??= performance.now();
+      output += content;
+      reasoning += thought;
+      emit({ content, reasoning: thought, ttft: first - started });
+    }
+    usage = data.usage || usage;
+    finish = choice?.finish_reason || finish;
+  }
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let end;
+    while ((end = buffer.indexOf('\n')) !== -1) {
+      consume(buffer.slice(0, end));
+      buffer = buffer.slice(end + 1);
+    }
+  }
+  consume(buffer + decoder.decode());
+  if (!output && !reasoning && !toolCalls.size && !omittedToolCalls) throw new Error('Basalt 完成了请求，但没有返回任何文本。');
+  const seenIds = new Set();
+  const calls = [...toolCalls.values()].map(call => {
+    if (!/^[\w-]+$/.test(call.id) || seenIds.has(call.id)) call.id = 'call_' + randomUUID();
+    seenIds.add(call.id);
+    if (!/^[\w-]{1,64}$/.test(call.function.name)) {
+      call.function.name = 'unknown_tool';
+      call.function.arguments = '{}';
+      call.problem ||= 'Invalid tool name. Choose an available tool and retry.';
+    }
+    call.function.arguments ||= '{}';
+    if (!call.problem) {
+      try { JSON.parse(call.function.arguments); } catch {
+        call.problem = 'The arguments were incomplete or not valid JSON. Retry with fewer or smaller arguments.';
+        call.function.arguments = '{}';
+      }
+    }
+    return call;
+  });
+  const ended = performance.now();
+  return {
+    output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
+    promptTokens: usage?.prompt_tokens ?? null, completionTokens: usage?.completion_tokens ?? null,
+    rate: usage?.completion_tokens > 1 && ended > first ? (usage.completion_tokens - 1) * 1000 / (ended - first) : null
+  };
+}
+
+module.exports = {
+  isFile, run, terminate, executableIn, extractRelease,
+  findPython, preparePython, checkPort, watchEngine, readServiceMetrics, streamTest, engineEnvironment
+};

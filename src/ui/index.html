@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Basalt Launcher</title>
+  <link rel="stylesheet" href="../../node_modules/@phosphor-icons/web/src/regular/style.css">
+  <link rel="stylesheet" href="style.css">
+  <script src="../../node_modules/markdown-it/dist/browser/markdown-it.umd.min.js" defer></script>
+  <script src="profile.js" defer></script>
+  <script src="documentation.js" defer></script>
+  <script src="api-body.js" defer></script>
+  <script src="api.js" defer></script>
+  <script src="desktop-update.js" defer></script>
+  <script src="locales.js" defer></script>
+  <script src="harness-markdown.js" defer></script>
+  <script src="harness.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <div class="brand"><div class="brand-icon"><i class="ph ph-stack" aria-hidden="true"></i></div><div><strong>Basalt</strong><span>DESKTOP</span></div></div>
+    <nav id="nav" aria-label="页面导航">
+      <button data-view="dashboard" class="active"><i class="ph ph-squares-four"></i>工作台</button>
+      <button data-view="service" class="nav-child" id="service-nav" hidden><i class="ph ph-browser"></i>服务状态</button>
+      <button data-view="api" class="nav-child" id="api-nav" hidden><i class="ph ph-brackets-curly"></i>API</button>
+      <button data-view="models"><i class="ph ph-cube"></i>模型库 <span id="nav-count" class="nav-suffix">0</span></button>
+      <button data-view="market"><i class="ph ph-compass"></i>Hugging Face</button>
+      <button data-view="releases"><i class="ph ph-package"></i>引擎版本 <span id="nav-update" class="nav-dot" hidden></span></button>
+      <button data-view="docs" class="nav-child" id="docs-nav" hidden><i class="ph ph-book-open"></i>引擎文档</button>
+      <button data-view="test"><i class="ph ph-flask"></i>模型测试</button>
+      <div class="nav-rule"></div>
+      <button data-view="profile"><i class="ph ph-sliders-horizontal"></i>启动配置</button>
+      <button data-view="settings"><i class="ph ph-gear"></i>设置</button>
+    </nav>
+    <div class="sidebar-foot">
+      <button id="downloads-shortcut" data-view="transfers"><i class="ph ph-download-simple"></i><span>下载任务</span><span id="transfer-count" class="nav-suffix" hidden></span></button>
+      <button type="button" class="sidebar-caption" id="app-version-open" aria-label="版本与更新" aria-haspopup="dialog">
+        <span>Basalt Launcher</span><span id="app-version"></span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="breadcrumbs"><span>Basalt</span><i class="ph ph-caret-right"></i><strong id="crumb">工作台</strong></div>
+      <div class="top-right">
+        <button class="icon-button" data-cmd="release:page" title="GitHub Releases" aria-label="GitHub Releases"><i class="ph ph-github-logo"></i></button>
+        <span class="top-divider"></span>
+        <span class="pill" id="top-status"><span class="dot"></span>服务停止</span>
+      </div>
+    </header>
+
+    <main id="main">
+      <section id="view-dashboard" class="view">
+        <div class="page-head">
+          <div><h1>工作台</h1><p>管理本机的 Basalt 推理服务。</p></div>
+          <button class="button secondary" data-view="profile"><i class="ph ph-sliders-horizontal"></i> 启动配置</button>
+        </div>
+        <article class="hero">
+          <canvas id="terrain" aria-hidden="true"></canvas>
+          <div class="hero-content">
+            <div id="hero-status" class="pill"><span class="dot"></span>服务停止</div>
+            <h2>本地推理服务</h2>
+            <p id="hero-description">安装 Basalt 引擎并添加模型，即可在本机启动。</p>
+            <div class="actions">
+              <button class="button primary" id="hero-action" disabled><i class="ph ph-play"></i> 一键启动</button>
+              <button class="button ghost hero-secondary" id="hero-restart" type="button" data-cmd="service:restart" hidden><i class="ph ph-arrow-clockwise"></i> 重启服务</button>
+              <button class="button ghost hero-secondary" id="hero-secondary" data-view="releases"><i class="ph ph-package"></i> 管理引擎</button>
+              <button class="button ghost hero-secondary" id="hero-service" type="button" data-view="service" hidden><i class="ph ph-browser"></i> 服务状态</button>
+            </div>
+          </div>
+          <div class="hero-port" id="hero-port"><i class="ph ph-plugs-connected"></i> <span>127.0.0.1:8080</span></div>
+        </article>
+        <div class="overview-grid">
+          <article class="panel overview-card">
+            <div class="metric-icon"><i class="ph ph-package"></i></div>
+            <div class="metric-content"><span class="metric-label">引擎版本</span><strong id="dash-engine">未安装</strong><small id="dash-release">GitHub Releases</small></div>
+            <button class="icon-button card-arrow" data-view="releases" aria-label="引擎版本"><i class="ph ph-arrow-up-right"></i></button>
+          </article>
+          <article class="panel overview-card">
+            <div class="metric-icon"><i class="ph ph-cube"></i></div>
+            <div class="metric-content"><span class="metric-label">本地模型</span><strong id="dash-models">0 个</strong><small id="dash-selected">尚未选择模型</small></div>
+            <button class="icon-button card-arrow" data-view="models" aria-label="模型库"><i class="ph ph-arrow-up-right"></i></button>
+          </article>
+          <article class="panel overview-card">
+            <div class="metric-icon"><i class="ph ph-graphics-card"></i></div>
+            <div class="metric-content"><span class="metric-label">显卡</span><strong id="dash-gpu">正在检测</strong><small id="dash-vram">NVIDIA GPU</small>
+              <div class="vram-usage" id="dash-vram-usage" hidden><progress id="dash-vram-meter" max="100" aria-label="显存占用"></progress><small id="dash-vram-values"></small></div>
+            </div>
+            <button class="icon-button card-arrow" data-view="settings" aria-label="硬件检测"><i class="ph ph-arrow-up-right"></i></button>
+          </article>
+        </div>
+        <div class="dashboard-grid">
+          <article class="panel">
+            <div class="panel-head"><div><h2>启动准备</h2><p>设置引擎、模型与运行环境。</p></div></div>
+            <div id="checklist" class="checklist"></div>
+          </article>
+          <article class="panel console-panel">
+            <div class="panel-head"><div><h2>运行日志</h2><p>Basalt 进程输出与加载状态</p></div><button class="icon-button" id="copy-logs" aria-label="复制日志" title="复制日志"><i class="ph ph-copy"></i></button></div>
+            <pre id="logs" tabindex="0">服务尚未启动。</pre>
+          </article>
+        </div>
+      </section>
+
+      <section id="view-service" class="service-page" aria-label="服务状态" hidden>
+        <div class="service-toolbar">
+          <div class="service-address"><i class="ph ph-plugs-connected" aria-hidden="true"></i><span id="service-address"></span></div>
+          <div class="actions">
+            <button class="button secondary" data-cmd="service:open-browser"><i class="ph ph-arrow-square-out"></i> 用浏览器打开</button>
+            <button class="button secondary" data-cmd="service:page-reload"><i class="ph ph-arrows-clockwise"></i> 刷新</button>
+          </div>
+        </div>
+        <div id="service-surface"><p id="service-page-status" role="status">正在加载服务状态…</p></div>
+      </section>
+
+      <section id="view-api" class="view" hidden>
+        <div class="page-head">
+          <div><h1>API</h1><p id="api-target"></p></div>
+          <button class="button secondary" data-cmd="settings:api-docs"><i class="ph ph-book-open"></i> 接口文档</button>
+        </div>
+        <div class="panel api-search">
+          <label class="input-icon" for="api-search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="api-search" type="search" placeholder="搜索方法、路径或接口名称"></label>
+        </div>
+        <div class="profile-layout">
+          <div id="api-categories" class="panel profile-navigation" aria-label="接口分类"></div>
+          <div>
+            <div id="api-catalog"></div>
+            <p id="api-empty" class="panel inset" hidden>没有匹配的接口。</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-models" class="view" hidden>
+        <div class="page-head">
+          <div><h1>模型库</h1><p>选择要运行的模型，或导入本地 .basalt 文件。</p></div>
+          <div class="actions">
+            <button class="button secondary" data-cmd="model:folder"><i class="ph ph-folder-open"></i> 模型目录</button>
+            <button class="button primary" data-cmd="model:import"><i class="ph ph-plus"></i> 导入模型</button>
+          </div>
+        </div>
+        <div id="model-library" class="panel"></div>
+      </section>
+
+      <section id="view-market" class="view" hidden>
+        <div class="page-head">
+          <div><h1>Hugging Face</h1><p>搜索仓库并下载可用于 Basalt 的模型文件。</p></div>
+          <button class="button secondary" id="token-button"><i class="ph ph-key"></i><span id="token-button-label">访问令牌</span></button>
+        </div>
+        <form id="market-search" class="search-bar">
+          <label class="input-icon"><i class="ph ph-magnifying-glass"></i><input id="market-query" aria-label="搜索模型或输入仓库名" placeholder="搜索模型或输入作者/仓库名" maxlength="150" autocomplete="off"></label>
+          <button class="button primary" type="submit">搜索模型</button>
+        </form>
+        <div id="market-results" class="panel"></div>
+      </section>
+
+      <section id="view-releases" class="view" hidden>
+        <div class="page-head">
+          <div><h1>引擎版本</h1><p>安装、更新或切换 Basalt 官方预编译发行包。</p></div>
+          <div class="actions">
+            <button class="button secondary" id="engine-source-button"><i class="ph ph-folder-open"></i> 手动加载</button>
+            <button class="button secondary" data-cmd="release:page"><i class="ph ph-arrow-square-out"></i> Release 页面</button>
+            <button class="button primary" data-cmd="release:check" id="check-button"><i class="ph ph-arrows-clockwise"></i> 检查更新</button>
+          </div>
+        </div>
+        <div id="release-summary" class="panel inset"></div>
+        <div id="release-list" class="panel list-panel"></div>
+      </section>
+
+      <section id="view-docs" class="view" hidden>
+        <div class="page-head"><div><h1>引擎文档</h1><p id="docs-version"></p></div></div>
+        <div class="docs-layout">
+          <aside class="panel docs-sidebar" aria-label="文档目录和搜索">
+            <form id="docs-search-form" class="docs-search">
+              <label class="input-icon" for="docs-query"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="docs-query" type="search" placeholder="搜索文档" maxlength="500"></label>
+              <label for="docs-search-scope">搜索范围<select id="docs-search-scope"><option value="all">全部文档</option><option value="current">当前文档</option></select></label>
+              <div class="actions">
+                <label class="profile-filter"><input id="docs-regex" type="checkbox"> 正则表达式</label>
+                <button class="button secondary" type="submit">搜索</button>
+              </div>
+            </form>
+            <div id="docs-search-results" class="docs-search-results" hidden></div>
+            <div class="actions docs-tree-actions">
+              <button id="docs-translate-names" class="button ghost" type="button" disabled><i class="ph ph-translate"></i> 翻译目录名称</button>
+              <button id="docs-toggle-names" class="button ghost" type="button" hidden>显示原名</button>
+            </div>
+            <div id="docs-tree" class="docs-tree"></div>
+          </aside>
+          <div class="docs-reading">
+            <div class="panel docs-toolbar" id="docs-toolbar" hidden>
+              <div class="docs-path"><strong id="docs-path"></strong><small id="docs-model"></small></div>
+              <div class="actions">
+                <div class="docs-language">
+                  <label for="docs-language">目标语言</label>
+                  <div class="docs-language-input">
+                    <input id="docs-language" value="简体中文" maxlength="40" autocomplete="off" role="combobox" aria-controls="docs-languages" aria-expanded="false" aria-autocomplete="list">
+                    <button id="docs-language-toggle" class="icon-button" type="button" aria-label="清空并显示所有语言选项" title="清空并显示所有语言选项"><i class="ph ph-caret-down" aria-hidden="true"></i></button>
+                    <div id="docs-languages" role="listbox" aria-label="目标语言选项" hidden></div>
+                  </div>
+                </div>
+                <button id="docs-translate" class="button secondary" type="button" disabled><i class="ph ph-translate"></i> 翻译文档</button>
+                <button id="docs-explain" class="button secondary" type="button" disabled>解释选中段落</button>
+                <button id="docs-cancel" class="button ghost" type="button" hidden>停止</button>
+              </div>
+              <div class="actions docs-mode" id="docs-mode" role="group" aria-label="文档语言" hidden>
+                <button class="button ghost" id="docs-original" type="button">原文</button>
+                <button class="button ghost" id="docs-translated" type="button">翻译</button>
+              </div>
+              <p id="docs-notice" role="status" hidden></p>
+            </div>
+            <div class="panel docs-document">
+              <article id="docs-article" class="doc-markdown" aria-label="文档内容" tabindex="-1"></article>
+            </div>
+            <dialog id="docs-explanation" class="docs-explanation" aria-labelledby="docs-explanation-heading">
+              <header class="dialog-heading">
+                <h2 id="docs-explanation-heading">段落解释</h2>
+                <button id="docs-dismiss-explanation" class="button ghost" type="button" autofocus>关闭</button>
+              </header>
+              <div id="docs-explanation-body" class="docs-explanation-body"></div>
+              <footer class="docs-explanation-footer">
+                <p id="docs-explanation-notice" role="status" hidden></p>
+                <button id="docs-explain-more" type="button" class="button secondary" disabled>继续解释选中文字</button>
+              </footer>
+            </dialog>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-profile" class="view" hidden>
+        <div class="page-head">
+          <div><h1>启动配置</h1><p>更改将在下次启动 Basalt 时应用。</p></div>
+          <button class="button secondary" data-cmd="settings:config-docs"><i class="ph ph-book-open"></i> 参数文档</button>
+        </div>
+        <div class="panel profile-bar">
+          <label class="input-icon" for="profile-search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="profile-search" type="search" placeholder="搜索参数名或释义" aria-label="搜索启动参数"></label>
+          <label class="profile-filter"><input id="profile-filter" type="checkbox"> 仅显示已修改</label>
+          <label for="profile-scope" class="profile-scope-label">编辑范围<select id="profile-scope"><option value="">全局</option></select></label>
+          <div class="actions"><span id="profile-dirty" class="pill amber" hidden>有未保存更改</span>
+            <button class="button ghost" id="profile-revert" type="button" disabled>放弃更改</button>
+            <button class="button primary" id="profile-save" type="button" disabled><i class="ph ph-floppy-disk"></i> 保存配置</button>
+            <button class="button secondary" id="profile-restart" type="button" title="保存当前编辑并重启 Basalt" disabled><i class="ph ph-arrow-clockwise"></i> <span>重启服务</span></button></div>
+        </div>
+        <div class="panel profile-where">
+          <strong>适用范围</strong>
+          <div id="profile-where-tags" class="actions" aria-label="适用范围筛选"></div>
+          <div class="actions">
+            <button id="profile-where-all" class="button ghost" type="button">全选</button>
+            <button id="profile-where-none" class="button ghost" type="button">全不选</button>
+          </div>
+        </div>
+        <div class="profile-layout">
+          <div id="profile-navigation" class="panel profile-navigation" aria-label="参数分页"></div>
+          <section id="profile-content" class="panel" aria-label="启动参数"><div class="empty">正在加载参数目录…</div></section>
+        </div>
+      </section>
+
+      <section id="view-test" class="view harness-layout" aria-label="模型测试" hidden>
+        <aside class="panel harness-sidebar" aria-label="测试会话">
+          <div class="harness-sidebar-header">
+            <h2>会话</h2>
+            <button class="button secondary" id="test-new-session" type="button"><i class="ph ph-plus"></i> 新会话</button>
+          </div>
+          <div id="test-session" class="harness-session-list" role="group" aria-label="测试会话"></div>
+          <div class="harness-resources">
+            <div class="harness-resource">
+              <button class="button ghost" id="test-workspace" type="button"><i class="ph ph-folder-open"></i> 选择工作区</button>
+              <button class="icon-button" id="test-workspace-clear" type="button" aria-label="移除工作区" title="移除工作区" hidden><i class="ph ph-x"></i></button>
+              <small id="test-workspace-path" data-no-translate hidden></small>
+            </div>
+            <div class="harness-resource">
+              <button class="button ghost" id="test-skill" type="button"><i class="ph ph-file-text"></i> 选择技能</button>
+              <button class="icon-button" id="test-skill-clear" type="button" aria-label="移除技能" title="移除技能" hidden><i class="ph ph-x"></i></button>
+              <small id="test-skill-path" data-no-translate hidden></small>
+            </div>
+          </div>
+        </aside>
+        <div class="panel harness-chat">
+          <header class="harness-header">
+            <div class="harness-header-title">
+              <h2 id="test-target">服务尚未启动。</h2>
+              <div class="actions">
+                <button class="icon-button" type="button" data-view="settings" aria-label="测试设置" title="测试设置"><i class="ph ph-gear"></i></button>
+                <button class="icon-button" type="button" data-view="service" id="test-open" aria-label="打开服务状态" title="打开服务状态" disabled><i class="ph ph-browser"></i></button>
+              </div>
+            </div>
+            <div class="harness-header-meta">
+              <dl class="harness-metrics" id="test-metrics"></dl>
+              <p id="test-result-status" role="status">等待测试</p>
+              <p class="harness-context" id="test-context" hidden></p>
+            </div>
+          </header>
+          <div id="test-thread" class="harness-thread" role="region" aria-label="对话记录" tabindex="0">
+            <div id="test-empty" class="harness-empty"><i class="ph ph-chat-circle-dots" aria-hidden="true"></i><p>开始对话</p></div>
+            <div id="test-history-turns"></div>
+            <article id="test-live" class="harness-turn" hidden>
+              <div class="harness-message harness-user" id="test-live-user"><small>你</small><div id="test-latest-prompt" class="doc-markdown harness-markdown"></div><small id="test-latest-files" data-no-translate hidden></small></div>
+              <div class="harness-message harness-answer">
+                <div class="harness-answer-heading"><small>模型回复</small></div>
+                <section class="harness-approval" id="test-approval" hidden>
+                  <strong>允许调用此工具？</strong><code id="test-tool-request" data-no-translate></code>
+                  <p id="test-tool-reason" hidden></p>
+                  <p id="test-tool-allowlist-entry" hidden><span>白名单条目</span> <code id="test-tool-allowlist-key" data-no-translate></code></p>
+                  <pre id="test-tool-preview" tabindex="0" data-no-translate hidden></pre>
+                  <div class="actions">
+                    <button id="test-tool-allow" type="button" class="button primary">仅允许本次</button>
+                    <button id="test-tool-add" type="button" class="button secondary" hidden>允许并加入白名单</button>
+                    <button id="test-tool-deny" type="button" class="button ghost">拒绝</button>
+                  </div>
+                </section>
+                <div id="test-tool-trace"></div>
+                <details id="test-reasoning" class="harness-tool" hidden><summary>推理过程</summary><div class="doc-markdown harness-markdown"></div></details>
+                <div id="test-output" class="doc-markdown harness-markdown" tabindex="0" hidden></div>
+              </div>
+            </article>
+          </div>
+          <form id="test-form" class="harness-composer">
+            <label class="sr-only" for="test-prompt">提示词</label>
+            <textarea id="test-prompt" name="prompt" maxlength="65000" rows="3" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+            <input type="file" id="test-files" multiple hidden>
+            <ul id="test-file-list" aria-label="已添加的附件" hidden></ul>
+            <div class="harness-composer-actions">
+              <details class="harness-menu" id="test-attachment-menu">
+                <summary class="button ghost"><i class="ph ph-paperclip"></i> 添加文件</summary>
+                <div class="harness-menu-popup">
+                  <button type="button" class="button ghost" data-test-attachment="image"><i class="ph ph-image"></i> 添加图片</button>
+                  <button type="button" class="button ghost" data-test-attachment="video"><i class="ph ph-video-camera"></i> 添加视频</button>
+                  <button type="button" class="button ghost" data-test-attachment="document"><i class="ph ph-file-text"></i> 添加文件</button>
+                  <small class="test-file-hint">图片和视频需要支持视觉的模型。请在启动配置中启用视觉模式，视频解码还需要 FFmpeg。</small>
+                </div>
+              </details>
+              <details class="harness-menu" id="test-tools-menu">
+                <summary class="button ghost"><i class="ph ph-wrench"></i> 工具 <small id="test-tool-count">0</small></summary>
+                <div class="harness-menu-popup">
+                  <label><input type="checkbox" data-tool-option="files"> 工作区文件工具</label>
+                  <label><input type="checkbox" data-tool-option="writes"> 文件写入与重命名</label>
+                  <label><input type="checkbox" data-tool-option="commands"> 预设只读命令</label>
+                  <label><input type="checkbox" data-tool-option="web"> 网页搜索与读取</label>
+                  <small id="test-tools-workspace">选择工作区后可使用本地工具。</small>
+                </div>
+              </details>
+              <details class="harness-menu" id="test-permission-menu">
+                <summary class="button ghost" aria-label="工具权限"><i class="ph ph-shield-check" id="test-permission-icon" aria-hidden="true"></i><span id="test-permission-label">先询问</span><i class="ph ph-caret-down" aria-hidden="true"></i></summary>
+                <div class="harness-menu-popup harness-permissions" role="group" aria-label="工具权限">
+                  <button type="button" class="button ghost harness-choice" data-permission="chat"><i class="ph ph-chat-circle"></i><span><strong>仅聊天</strong><small>使用对话和手动添加的附件。</small></span></button>
+                  <button type="button" class="button ghost harness-choice" data-permission="ask"><i class="ph ph-shield-check"></i><span><strong>先询问</strong><small>每次调用工具前确认。</small></span></button>
+                  <button type="button" class="button ghost harness-choice" data-permission="read"><i class="ph ph-magnifying-glass"></i><span><strong>只读</strong><small>自动列出目录和读取工作区文本。</small></span></button>
+                  <button type="button" class="button ghost harness-choice" data-permission="auto"><i class="ph ph-lightning"></i><span><strong>自动</strong><small>白名单中的安全调用自动放行，其余逐次确认。</small></span></button>
+                </div>
+              </details>
+              <details class="harness-menu" id="test-effort-menu" lang="en">
+                <summary class="button ghost" aria-label="Reasoning Effort" aria-describedby="test-effort-status"><i class="ph ph-brain" aria-hidden="true"></i><span id="test-effort-label">Default</span><i class="ph ph-caret-down" aria-hidden="true"></i></summary>
+                <div class="harness-menu-popup harness-efforts" id="test-effort-choices" role="group" aria-label="Reasoning Effort"></div>
+              </details>
+              <input type="hidden" name="effort" id="test-effort" value="">
+              <label lang="en" class="harness-custom-effort" id="test-custom-effort" hidden><span class="sr-only">Custom effort (1–100)</span>
+                <input name="customEffort" type="number" min="1" max="100" step="1" placeholder="1–100" required disabled>
+              </label>
+              <div class="harness-send">
+                <button type="submit" class="button primary" id="test-submit" disabled><i class="ph ph-paper-plane-right"></i> 发送</button>
+                <button type="button" class="button secondary" id="test-cancel" data-cmd="test:cancel" hidden><i class="ph ph-stop"></i> 取消请求</button>
+              </div>
+            </div>
+            <p id="test-effort-status" class="sr-only" aria-live="polite">启动服务后显示当前模型支持的档位。</p>
+          </form>
+        </div>
+        <div id="test-message-menu" class="harness-message-menu" popover="auto" role="group" aria-label="消息操作">
+          <button type="button" class="button ghost" data-message-action="copy"><i class="ph ph-copy"></i> 复制</button>
+          <button type="button" class="button ghost" data-message-action="regenerate"><i class="ph ph-arrow-clockwise"></i> 重新生成</button>
+          <button type="button" class="button ghost" data-message-action="branch-message"><i class="ph ph-git-branch"></i> 分支到新会话</button>
+          <button type="button" class="button ghost danger" data-message-action="delete-message"><i class="ph ph-trash"></i> 删除</button>
+        </div>
+        <dialog id="test-delete-dialog" aria-labelledby="test-delete-title">
+          <form method="dialog">
+            <h2 id="test-delete-title">删除消息</h2>
+            <p id="test-delete-description">删除后无法恢复。</p>
+            <div class="form-footer"><button type="submit" class="button ghost" value="cancel" autofocus>取消</button><button type="submit" class="button secondary danger" value="delete">删除</button></div>
+          </form>
+        </dialog>
+      </section>
+
+      <section id="view-settings" class="view" hidden>
+        <div class="page-head"><div><h1>设置</h1><p>管理存储位置、自动更新和运行环境。</p></div><button class="button secondary" data-cmd="settings:platforms"><i class="ph ph-book-open"></i> 运行环境文档</button></div>
+        <div class="panel inset settings-panel">
+          <div class="form-heading"><h2>界面语言</h2></div>
+          <label for="settings-locale">语言</label>
+          <select id="settings-locale" data-no-translate><option value="zh-CN">简体中文</option><option value="en">English</option><option value="ja">日本語</option></select>
+        </div>
+        <form id="harness-settings" class="panel inset settings-panel">
+          <div class="form-heading"><h2>模型测试设置</h2></div>
+          <label class="switch-line"><input name="files" type="checkbox" checked><span>工作区文件工具<small>查看文件大小和修改时间，列出目录、读取和搜索文本。</small></span></label>
+          <label class="switch-line"><input name="writes" type="checkbox" checked><span>文件写入与重命名<small>创建文件、编辑文本和批量重命名，按权限模式处理。</small></span></label>
+          <label class="switch-line"><input name="commands" type="checkbox"><span>预设只读命令<small>查看文件信息、搜索文本、计算 SHA-256 和查看 Git 记录。</small></span></label>
+          <label class="switch-line"><input name="web" type="checkbox"><span>网页搜索与读取<small>搜索公开网页并提取正文，按权限模式处理。</small></span></label>
+          <label class="switch-line"><input name="compress" type="checkbox" checked><span>自动压缩上下文<small>接近模型上下文上限时，由当前模型总结早期对话。</small></span></label>
+          <label>默认权限模式<select name="permission"><option value="chat">仅聊天</option><option value="ask">先询问</option><option value="read">只读</option><option value="auto">自动</option></select></label>
+          <details id="harness-allowlist" class="harness-allowlist-settings">
+            <summary>自动放行白名单</summary>
+            <p>工具按名称匹配，run_command 按预设子命令精确匹配。修改后保存测试设置。</p>
+            <div id="harness-allowlist-items" class="harness-allowlist-items"></div>
+          </details>
+          <fieldset class="harness-limit-fields">
+            <legend>工具调用上限</legend>
+            <label>单次回复的调用数<input name="maxToolReply" type="number" min="1" max="64" step="1" value="16" required></label>
+            <label>整轮对话的工具往返次数<input name="maxToolRounds" type="number" min="1" max="30" step="1" value="10" required></label>
+            <label>整轮对话的工具调用数<input name="maxToolCalls" type="number" min="1" max="128" step="1" value="24" required></label>
+            <label>单个调用的参数上限（每单位 1024 字符）<input name="maxToolArgKi" type="number" min="16" max="512" step="1" value="192" required></label>
+          </fieldset>
+          <button type="submit" class="button primary"><i class="ph ph-floppy-disk"></i> 保存测试设置</button>
+        </form>
+        <div class="panel inset settings-panel">
+          <div class="form-heading"><h2>运行环境</h2><p>Basalt 需要 NVIDIA Blackwell、CUDA 13 运行库及 Python 3.12 或更新版本。</p></div>
+          <div id="hardware-list"></div>
+          <div class="setting-row"><div><strong>Python 路径</strong><small id="python-path">自动检测系统 Python</small></div><div class="actions"><button class="button secondary" data-cmd="settings:python">选择</button><button class="button ghost" data-cmd="settings:python" data-value="true">恢复自动检测</button></div></div>
+          <button class="button secondary" data-cmd="settings:diagnose"><i class="ph ph-arrows-clockwise"></i> 重新检测</button>
+        </div>
+        <div class="panel inset settings-panel">
+          <div class="form-heading"><h2>存储</h2></div>
+          <div class="setting-row"><div><strong>模型下载目录</strong><small id="model-path"></small></div><button class="button secondary" data-cmd="settings:directory">选择目录</button></div>
+          <div class="setting-row"><div><strong>应用数据目录</strong><small>引擎版本、应用设置和生成的启动配置。</small></div><button class="button secondary" data-cmd="settings:data">打开目录</button></div>
+        </div>
+        <form id="settings-form" class="panel inset settings-panel">
+          <div class="form-heading"><h2>引擎更新</h2></div>
+          <label class="switch-line"><input name="autoCheck" type="checkbox"><span>自动检查更新<small>应用启动时检查一次，之后每小时检查。</small></span></label>
+          <label class="switch-line"><input name="autoInstall" type="checkbox"><span>自动安装新版<small>服务空闲时下载最新版，并保留已安装的版本。</small></span></label>
+          <button type="submit" class="button primary"><i class="ph ph-floppy-disk"></i> 保存设置</button>
+        </form>
+        <form id="proxy-form" class="panel inset settings-panel">
+          <div class="form-heading"><h2>代理设置</h2><p>用于 Hugging Face 搜索、模型下载，以及 GitHub Releases 的更新查询和发行包下载。</p></div>
+          <label>连接方式<select id="proxy-mode" name="mode"><option value="system">跟随系统或环境变量</option><option value="direct">直接连接</option><option value="custom">手动设置</option></select></label>
+          <div id="proxy-custom" class="form-panel" hidden>
+            <label>代理地址<input name="address" placeholder="http://127.0.0.1:7890" spellcheck="false" autocomplete="off" maxlength="512"></label>
+            <label>不使用代理的地址<input name="bypass" placeholder="localhost, 127.0.0.1, *.example.com" spellcheck="false" maxlength="2048"></label>
+            <small>支持 HTTP、HTTPS、SOCKS5。多个例外用逗号分隔。</small>
+          </div>
+          <button type="submit" class="button primary"><i class="ph ph-floppy-disk"></i> 保存代理</button>
+        </form>
+      </section>
+
+      <section id="view-transfers" class="view" hidden>
+        <div class="page-head"><div><h1>下载任务</h1><p>查看进度、暂停或继续下载。</p></div><button class="button secondary" data-cmd="transfer:clear"><i class="ph ph-broom"></i> 清空已结束任务</button></div>
+        <p id="transfer-error" class="panel inset error" role="status" hidden></p>
+        <div class="panel" id="transfer-list"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="desktop-update-dialog" aria-labelledby="desktop-update-title">
+    <div class="dialog-heading">
+      <h2 id="desktop-update-title">版本与更新</h2>
+      <button type="button" class="icon-button" id="desktop-update-close" aria-label="关闭"><i class="ph ph-x"></i></button>
+    </div>
+    <section class="update-current">
+      <div class="update-version-line"><strong id="desktop-update-current"></strong><time id="desktop-update-current-date"></time></div>
+      <h3>本次更新</h3>
+      <ul id="desktop-update-current-notes" class="update-notes"></ul>
+    </section>
+    <button type="button" class="update-drop" id="desktop-update-choose" disabled>
+      <i class="ph ph-file-zip" aria-hidden="true"></i>
+      <span><strong>拖入 ZIP 更新包</strong><small>也可以点击选择文件</small></span>
+    </button>
+    <p id="desktop-update-status" role="status" hidden></p>
+    <section id="desktop-update-preview" class="update-preview" aria-labelledby="desktop-update-next" hidden>
+      <div class="update-version-line"><h3 id="desktop-update-next"></h3><time id="desktop-update-next-date"></time></div>
+      <p id="desktop-update-file"></p>
+      <ul id="desktop-update-next-notes" class="update-notes"></ul>
+      <p>更新会停止当前服务并重启启动器。</p>
+      <div class="form-footer">
+        <button type="button" class="button secondary" id="desktop-update-discard">取消</button>
+        <button type="button" class="button primary" id="desktop-update-apply"><i class="ph ph-arrow-clockwise" aria-hidden="true"></i> 更新</button>
+      </div>
+    </section>
+  </dialog>
+
+  <dialog id="engine-source-dialog" aria-labelledby="engine-source-title">
+    <form id="engine-source-form" class="form-panel">
+      <div class="dialog-heading"><h2 id="engine-source-title">手动加载引擎</h2><button type="button" class="icon-button" data-close="engine-source-dialog" aria-label="关闭"><i class="ph ph-x"></i></button></div>
+      <label>来源<select name="mode" id="engine-source-mode"><option value="link">发行链接</option><option value="archive">本地压缩包</option><option value="folder">已解压目录</option></select></label>
+      <label id="engine-link-field">链接<input name="url" placeholder="https://github.com/jesdga95/basalt/releases/tag/v0.7.0" spellcheck="false" autocomplete="off"></label>
+      <div id="engine-local-field" class="form-panel" hidden>
+        <div class="actions"><button class="button secondary" type="button" id="engine-source-choose"><i class="ph ph-folder-open"></i> 选择路径</button><small id="engine-source-path">尚未选择路径</small></div>
+        <label>版本<input name="tag" placeholder="v0.7.0" spellcheck="false" maxlength="32"></label>
+        <small id="engine-root-note" hidden>直接使用所选目录。首次启动可能会在该目录初始化 Python 环境。</small>
+      </div>
+      <label id="engine-sha-field">SHA-256（可选）<input name="checksum" spellcheck="false" autocomplete="off" maxlength="64"></label>
+      <p id="engine-source-error" class="error" role="alert" hidden></p>
+      <div class="form-footer"><button type="button" class="button ghost" data-close="engine-source-dialog">取消</button><button type="submit" class="button primary">加载引擎</button></div>
+    </form>
+  </dialog>
+  <dialog id="token-dialog">
+    <form id="token-form">
+      <div class="dialog-heading"><h2>Hugging Face 访问令牌</h2><button type="button" class="icon-button" data-close="token-dialog" aria-label="关闭"><i class="ph ph-x"></i></button></div>
+      <p>需要授权的仓库可能要求只读令牌。保存后由本机系统凭据存储保护。</p>
+      <p id="token-status" role="status"></p>
+      <label>访问令牌<input name="token" type="password" autocomplete="off" maxlength="512" placeholder="hf_…" required></label>
+      <div class="form-footer"><button type="button" class="button ghost" id="clear-token" hidden>清除已保存的令牌</button><button type="button" class="button ghost" data-close="token-dialog">取消</button><button type="submit" class="button primary">保存令牌</button></div>
+    </form>
+  </dialog>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,1042 @@
+const $ = id => document.getElementById(id);
+const api = window.desktop;
+const views = {
+  dashboard: '工作台', service: '服务状态', api: 'API', models: '模型库', market: 'Hugging Face', releases: '引擎版本', docs: '引擎文档',
+  profile: '启动配置', test: '模型测试', settings: '设置', transfers: '下载任务'
+};
+const phases = {
+  stopped: ['服务停止', ''], preparing: ['初始化环境', 'amber'], loading: ['模型加载中', 'amber'],
+  running: ['服务运行中', 'green'], stopping: ['正在停止', 'amber'], error: ['启动或运行失败', 'red']
+};
+const taskPhases = {
+  queued: '准备下载', downloading: '下载中', verifying: '校验 SHA-256', installing: '解包安装中',
+  done: '已完成', paused: '已暂停', error: '下载失败'
+};
+let state;
+let view = 'dashboard';
+let testRunning = false;
+let testStats = {};
+let hasOutput = false;
+let streamingOutput = '';
+let streamingReasoning = '';
+let streamFrame = 0;
+const testAttachments = [];
+const attachmentIcons = { image: 'image', video: 'video-camera', document: 'file-text' };
+let market = { mode: 'idle', generation: 0 };
+
+function el(tag, cls, value) {
+  const element = document.createElement(tag);
+  if (cls) element.className = cls;
+  if (value != null) element.textContent = value;
+  return element;
+}
+
+function icon(name) {
+  const element = el('i', 'ph ph-' + name);
+  element.setAttribute('aria-hidden', 'true');
+  return element;
+}
+
+function button(label, kind = 'secondary', glyph) {
+  const element = el('button', 'button ' + kind);
+  element.type = 'button';
+  if (glyph) element.append(icon(glyph));
+  element.append(document.createTextNode(label));
+  return element;
+}
+
+function action(label, command, value, options = {}) {
+  const element = button(label, options.kind, options.icon);
+  element.dataset.cmd = command;
+  if (value != null) element.dataset.value = value;
+  element.disabled = Boolean(options.disabled);
+  return element;
+}
+
+function route(label, target, kind = 'ghost', glyph) {
+  const element = button(label, kind, glyph);
+  element.dataset.view = target;
+  return element;
+}
+
+function setPill(element, label, color = '', dot = false) {
+  element.className = ['pill', color].filter(Boolean).join(' ');
+  element.replaceChildren();
+  if (dot) element.append(el('span', 'dot'));
+  element.append(document.createTextNode(label));
+}
+
+function pill(label, color = '') {
+  const element = el('span');
+  setPill(element, label, color);
+  return element;
+}
+
+function row({ name, description, glyph, color, children = [], extra = '' }) {
+  const element = el('div', 'list-row ' + extra);
+  if (glyph) {
+    const mark = el('span', 'row-icon ' + (color || ''));
+    mark.append(icon(glyph));
+    element.append(mark);
+  }
+  const text = el('div', 'row-text');
+  text.append(el('strong', '', name));
+  if (description) text.append(el('small', '', description));
+  element.append(text, ...children);
+  return element;
+}
+
+function empty(glyph, title, description, ...actions) {
+  const box = el('div', 'empty');
+  const mark = el('span', 'row-icon');
+  mark.append(icon(glyph));
+  box.append(mark, el('h2', '', title));
+  if (description) box.append(el('p', '', description));
+  if (actions.length) {
+    const group = el('div', 'actions');
+    group.append(...actions);
+    box.append(group);
+  }
+  return box;
+}
+
+function toast(message, error = false) {
+  const item = el('div', error ? 'toast error' : 'toast');
+  const close = el('button', 'icon-button');
+  close.setAttribute('aria-label', '关闭通知');
+  close.append(icon('x'));
+  close.addEventListener('click', () => item.remove());
+  item.append(icon(error ? 'warning-circle' : 'check-circle'), el('span', '', message), close);
+  $('toasts').append(item);
+  setTimeout(() => item.remove(), error ? 6500 : 3300);
+}
+
+function bytes(value) {
+  if (!value) return '—';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const index = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024))));
+  return (value / 1024 ** index).toFixed(index < 2 ? 0 : 1) + ' ' + units[index];
+}
+
+function speed(value) {
+  if (value == null) return '—';
+  return (value < 0.5 ? '0 B' : bytes(value)) + '/s';
+}
+
+function duration(ms, round = Math.floor) {
+  if (ms == null) return '—';
+  const seconds = round(ms / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const pad = value => String(value).padStart(2, '0');
+  const clock = pad(minutes % 60) + ':' + pad(seconds % 60);
+  return minutes >= 60 ? Math.floor(minutes / 60) + ':' + clock : clock;
+}
+
+function activeTransfers() {
+  return state.transfers.filter(entry => ['queued', 'downloading', 'verifying', 'installing'].includes(entry.phase));
+}
+
+function runningService() {
+  return state.service.active;
+}
+
+function selectedModel() {
+  return state.settings.models.find(model => model.id === state.settings.selectedModel);
+}
+
+function populate(form, values) {
+  for (const [key, value] of Object.entries(values)) {
+    const field = form.elements.namedItem(key);
+    if (!field) continue;
+    if (field.type === 'checkbox') field.checked = Boolean(value);
+    else field.value = value;
+  }
+}
+
+function readForm(form) {
+  return Object.fromEntries([...form.elements].filter(field => field.name).map(field =>
+    [field.name, field.type === 'checkbox' ? field.checked : field.value]));
+}
+
+function servicePageAvailable() {
+  const service = state?.service;
+  return Boolean(service?.active && service.reachable && service.phase !== 'stopping');
+}
+
+function engineDocsAvailable() {
+  return Boolean(state?.settings.activeTag && state.settings.installed.includes(state.settings.activeTag));
+}
+
+let lastServiceBounds = 'null';
+function syncServiceBounds() {
+  let bounds = null;
+  if (view === 'service' && servicePageAvailable() && !$('desktop-update-dialog').open) {
+    const { x, y, width, height } = $('service-surface').getBoundingClientRect();
+    if (width && height) bounds = { x, y, width, height };
+  }
+  const key = JSON.stringify(bounds);
+  if (key === lastServiceBounds) return;
+  lastServiceBounds = key;
+  void invoke('service:page-bounds', bounds);
+}
+
+function navigate(next) {
+  if (!Object.hasOwn(views, next) || (['service', 'api'].includes(next) && !servicePageAvailable())
+      || (next === 'docs' && !engineDocsAvailable())) return;
+  view = next;
+  for (const key of Object.keys(views)) $('view-' + key).hidden = key !== view;
+  for (const element of document.querySelectorAll('#nav [data-view], #downloads-shortcut')) {
+    const active = element.dataset.view === view;
+    element.classList.toggle('active', active);
+    if (active) element.setAttribute('aria-current', 'page');
+    else element.removeAttribute('aria-current');
+  }
+  $('crumb').textContent = views[view];
+  $('main').scrollTop = 0;
+  if (view === 'market' && market.mode === 'idle') void searchMarket('');
+  renderView();
+  syncServiceBounds();
+}
+
+function renderGlobal() {
+  const [name, color] = phases[state.service.phase];
+  setPill($('top-status'), name, color, true);
+  $('nav-count').textContent = state.settings.models.length;
+  $('app-version').textContent = 'v' + state.version;
+  const serviceReady = servicePageAvailable();
+  $('service-nav').hidden = !serviceReady;
+  $('api-nav').hidden = !serviceReady;
+  $('docs-nav').hidden = !engineDocsAvailable();
+  if (!serviceReady && ['service', 'api'].includes(view)) navigate('dashboard');
+  if ($('docs-nav').hidden && view === 'docs') navigate('releases');
+  $('nav-update').hidden = !state.newer;
+  const amount = activeTransfers().length;
+  $('transfer-count').hidden = !amount;
+  $('transfer-count').textContent = amount;
+  const { source, error } = state.token;
+  $('token-button-label').textContent = source === 'saved' ? '令牌已保存' : source === 'environment' ? '令牌来自环境变量' : '访问令牌';
+  $('token-status').classList.toggle('error', Boolean(error));
+  $('token-status').textContent = error || (source === 'saved' ? '已使用本机保存的令牌。'
+    : source === 'environment' ? '当前使用 HF_TOKEN 环境变量。' : '尚未设置令牌。');
+  $('clear-token').hidden = source !== 'saved' && !error;
+}
+
+let checklistKey;
+function renderDashboard() {
+  const { service, settings, latest, hardware } = state;
+  const model = selectedModel();
+  const [name, color] = phases[service.phase];
+  const gpu = hardware.gpus[0];
+  setPill($('hero-status'), name, color, true);
+  $('hero-port').lastElementChild.textContent = service.url.replace(/^http:\/\//, '') ||
+    (settings.profile.server.host || '127.0.0.1') + ':' + (settings.profile.server.port ?? 8080);
+  let description = model ? '已选模型 · ' + model.name : '安装 Basalt 引擎并添加模型，即可在本机启动。';
+  if (service.phase === 'running') {
+    const activeModel = settings.models.find(item => item.id === service.modelId);
+    description = activeModel ? '运行模型 · ' + activeModel.name : service.modelName || '本地 API 已就绪。';
+  }
+  if (service.detail) description = service.detail;
+  else if (service.phase === 'preparing') description = '正在检查并准备服务运行环境。';
+  else if (service.phase === 'loading') description = Number.isFinite(service.load) ? '模型加载进度 · ' + Math.round(service.load) + '%' : '正在等待模型加载。';
+  $('hero-description').textContent = description;
+  const primary = $('hero-action');
+  const restart = $('hero-restart');
+  const secondary = $('hero-secondary');
+  $('hero-service').hidden = !runningService();
+  $('hero-service').disabled = !servicePageAvailable();
+  restart.hidden = !runningService() && !service.restarting;
+  restart.disabled = service.restarting || service.phase === 'stopping';
+  restart.lastChild.textContent = service.restarting ? ' 正在重启…' : ' 重启服务';
+  delete primary.dataset.cmd;
+  delete primary.dataset.view;
+  delete secondary.dataset.cmd;
+  delete secondary.dataset.view;
+  if (runningService()) {
+    primary.dataset.cmd = 'service:stop';
+    primary.replaceChildren(icon('stop'), document.createTextNode('停止服务'));
+    primary.disabled = restart.disabled;
+    secondary.dataset.view = 'test';
+    secondary.replaceChildren(icon('flask'), document.createTextNode('模型测试'));
+  } else {
+    if (!settings.activeTag) {
+      primary.dataset.view = 'releases';
+      primary.replaceChildren(icon('download-simple'), document.createTextNode('安装引擎'));
+    } else if ((!model || model.missing) && !settings.profile.server['mock-engine']) {
+      primary.dataset.view = 'models';
+      primary.replaceChildren(icon('cube'), document.createTextNode('选择模型'));
+    } else {
+      primary.dataset.cmd = 'service:start';
+      primary.replaceChildren(icon('play'), document.createTextNode('一键启动'));
+    }
+    primary.disabled = service.restarting;
+    secondary.dataset.view = settings.activeTag ? 'profile' : 'models';
+    secondary.replaceChildren(icon(settings.activeTag ? 'sliders-horizontal' : 'cube'), document.createTextNode(settings.activeTag ? '编辑参数' : '模型库'));
+  }
+  $('dash-engine').textContent = settings.activeTag || '未安装';
+  $('dash-release').textContent = latest ? '最新版本 ' + latest.tag : 'GitHub Releases';
+  $('dash-models').textContent = settings.models.length + ' 个';
+  $('dash-selected').textContent = model?.name || '尚未选择模型';
+  const vram = service.vram;
+  const hasVram = service.active && service.reachable && ['loading', 'running'].includes(service.phase) && Boolean(vram);
+  const gpuName = hasVram && vram.name || gpu?.name || '';
+  $('dash-gpu').textContent = gpuName.replace(/^(NVIDIA )/, '').replace(/ Workstation Edition$/, '') || (hardware.python === null ? '正在检测' : '未检测到');
+  $('dash-gpu').title = gpuName;
+  $('dash-vram').textContent = gpu && gpuName === gpu.name ? (gpu.memory / 1024).toFixed(0) + ' GiB VRAM · CUDA CC ' + gpu.capability : 'NVIDIA GPU';
+  $('dash-vram-usage').hidden = !hasVram;
+  if (hasVram) {
+    const percent = Math.min(100, 100 * vram.used / vram.total);
+    const gb = bytes => (bytes / 1e9).toFixed(1);
+    $('dash-vram-meter').value = percent;
+    $('dash-vram-values').textContent = `${gb(vram.used)} / ${gb(vram.total)} GB · ${percent.toFixed(1)}%`;
+  }
+  const key = JSON.stringify([settings.activeTag, model?.name, model?.missing, hardware.python]);
+  if (key === checklistKey) return;
+  checklistKey = key;
+  $('checklist').replaceChildren(
+    row({ name: 'Basalt 引擎', description: settings.activeTag || '安装当前平台的发行包', glyph: settings.activeTag ? 'check-circle' : 'package', color: settings.activeTag ? 'green' : '', children: [route(settings.activeTag ? '管理' : '安装', 'releases')] }),
+    row({ name: '本地模型', description: model?.missing ? '选中的模型文件已丢失' : model?.name || '导入已有模型或从 Hugging Face 下载', glyph: model && !model.missing ? 'check-circle' : 'cube', color: model && !model.missing ? 'green' : '', children: [route('管理', 'models')] }),
+    row({ name: 'Python 环境', description: hardware.python === null ? '正在检测系统 Python' : hardware.python ? '已找到 Python 3.12+' : '首次启动需要 Python 3.12+', glyph: hardware.python ? 'check-circle' : 'terminal-window', color: hardware.python ? 'green' : hardware.python === false ? 'amber' : '', children: [route('设置', 'settings')] })
+  );
+}
+
+function renderModels() {
+  const { models, selectedModel: selected } = state.settings;
+  const box = $('model-library');
+  if (!models.length) {
+    box.replaceChildren(empty('cube', '模型库为空', '导入已有的 .basalt 文件，或从 Hugging Face 下载模型。',
+      action('导入本地模型', 'model:import', null, { icon: 'plus' }), route('浏览 Hugging Face', 'market', 'primary', 'compass')));
+    return;
+  }
+  box.replaceChildren(...models.map(model => {
+    const children = [];
+    if (model.missing) children.push(pill('文件丢失', 'amber'));
+    if (!model.missing && model.id === selected) children.push(pill('已选用', 'green'));
+    if (!model.missing && model.id !== selected) children.push(action('选用', 'model:select', model.id));
+    if (!model.missing) children.push(action('定位', 'model:folder', model.id, { kind: 'ghost', icon: 'folder-open' }));
+    children.push(action('移除', 'model:remove', model.id, {
+      kind: 'ghost', disabled: runningService() && state.service.modelIds?.includes(model.id)
+    }));
+    const entry = row({
+      name: model.name, description: [model.source || '本地文件', bytes(model.size), model.path].join(' · '),
+      glyph: 'cube', children
+    });
+    entry.querySelector('small').title = model.path;
+    return entry;
+  }));
+}
+
+function taskButton(entry, command, id) {
+  if (entry?.phase === 'paused' || entry?.phase === 'error') {
+    return action(entry.phase === 'paused' ? '继续下载' : '重试', command, id, { kind: 'primary', icon: 'download-simple' });
+  }
+  if (entry && entry.phase !== 'done') return action('暂停', 'transfer:pause', entry.id, { kind: 'ghost', disabled: entry.phase === 'installing' });
+  return null;
+}
+
+function renderReleases() {
+  const { releases, latest, newer, updateStatus, settings, hardware } = state;
+  const summary = el('div', 'release-summary');
+  const text = el('div');
+  text.append(el('h2', '', settings.activeTag ? '当前引擎 ' + settings.activeTag : '尚未安装 Basalt 引擎'));
+  const sub = updateStatus.error || (updateStatus.checking ? '正在从 GitHub 获取发行版本…'
+    : latest ? '最新发行 ' + latest.tag + ' · ' + hardware.platform
+      : '检查更新后可安装当前平台的发行包。');
+  text.append(el('p', updateStatus.error ? 'error' : '', sub));
+  summary.append(text);
+  if (latest) summary.append(pill(newer ? settings.activeTag ? '有可用更新' : '可安装' : '已是最新', 'green'));
+  $('release-summary').replaceChildren(summary);
+  $('check-button').disabled = updateStatus.checking;
+  const all = [...releases, ...settings.installed.filter(tag => !releases.some(item => item.tag === tag)).map(tag => ({ tag }))];
+  const list = $('release-list');
+  if (!all.length) {
+    list.replaceChildren(empty('package', updateStatus.checking ? '正在查询发行版本' : '暂无发行版本', updateStatus.error || '通过 GitHub Releases 获取当前平台的发行包。'));
+    return;
+  }
+  const entries = [];
+  for (const item of all) {
+    const current = item.tag === settings.activeTag;
+    const installed = settings.installed.includes(item.tag);
+    const task = state.transfers.find(entry => entry.id === 'release:' + item.tag);
+    const controls = [];
+    if (current) controls.push(pill('当前版本', 'green'));
+    else if (installed) controls.push(action('启用', 'release:activate', item.tag, { disabled: runningService() }));
+    else controls.push(taskButton(task, 'release:install', item.tag) ||
+      action(newer && item === latest && settings.activeTag ? '安装更新' : '安装', 'release:install', item.tag, {
+        icon: 'download-simple', kind: item === latest ? 'primary' : 'secondary', disabled: !item.sha256
+      }));
+    const meta = [settings.engineRoots[item.tag], item.name, item.size ? bytes(item.size) : item.sizeLabel, item.published ? new Date(item.published).toLocaleDateString('zh-CN') : null, task?.error || (task && task.phase !== 'done' ? taskPhases[task.phase] : null)].filter(Boolean).join(' · ');
+    entries.push(row({ name: item.tag, description: meta, glyph: 'package', children: controls }));
+    if (item.notes) {
+      const details = el('details', 'release-notes');
+      details.append(el('summary', '', '发行说明'), el('pre', '', item.notes));
+      entries.push(details);
+    }
+  }
+  list.replaceChildren(...entries);
+}
+
+function renderMarket() {
+  const box = $('market-results');
+  if (market.mode === 'loading') {
+    box.replaceChildren(empty('arrows-clockwise', '正在读取 Hugging Face', market.repo || '正在查找模型仓库…'));
+    return;
+  }
+  if (market.mode === 'error') {
+    box.replaceChildren(empty('warning-circle', '无法读取 Hugging Face', market.error,
+      ...(market.repo ? [action('返回搜索', 'ui:market-back')] : [])));
+    return;
+  }
+  if (market.mode === 'files') {
+    const heading = el('div', 'list-header');
+    heading.append(el('h2', '', market.repo), action('返回搜索', 'ui:market-back', null, { icon: 'arrow-left' }));
+    const entries = market.items.map(file => {
+      const task = state.transfers.find(entry => entry.id === file.id);
+      const installed = state.settings.models.some(model => model.id === file.id && !model.missing);
+      const control = installed ? pill('已加入模型库', 'green') : taskButton(task, 'market:download', file.id) ||
+        action('下载', 'market:download', file.id, { icon: 'download-simple' });
+      return row({
+        name: file.path, description: [bytes(file.size), file.sha256 ? 'SHA-256 可校验' : '', task?.error || ''].filter(Boolean).join(' · '),
+        glyph: 'file-zip', children: [control]
+      });
+    });
+    box.replaceChildren(heading, ...(entries.length ? entries : [empty('file-magnifying-glass', '没有 .basalt 文件', '此仓库未提供适用于 Basalt 的模型包。')]));
+    return;
+  }
+  const items = market.items ?? [];
+  box.replaceChildren(...(items.length ? items.map(model => row({
+    name: model.id, description: [model.downloads != null ? Number(model.downloads).toLocaleString() + ' 次下载' : '', model.gated ? '需要授权' : ''].filter(Boolean).join(' · '),
+    glyph: 'cube', children: [action('查看文件', 'ui:market-files', model.id, { icon: 'caret-right' })]
+  })) : [empty('magnifying-glass', '没有找到仓库', '试试其他模型名称，或输入完整的作者/仓库名。')]));
+}
+
+async function searchMarket(term) {
+  const generation = ++market.generation;
+  market = { generation, mode: 'loading', term };
+  renderView();
+  try {
+    const items = await api['market:search'](term);
+    if (generation === market.generation) Object.assign(market, { mode: 'results', items });
+  } catch (error) {
+    if (generation === market.generation) Object.assign(market, { mode: 'error', error: cleanError(error) });
+  }
+  if (generation === market.generation) renderView();
+}
+
+async function showMarketFiles(repo) {
+  const generation = ++market.generation;
+  market = { generation, term: market.term, mode: 'loading', repo };
+  renderView();
+  try {
+    const items = await api['market:files'](repo);
+    if (generation === market.generation) Object.assign(market, { mode: 'files', items });
+  } catch (error) {
+    if (generation === market.generation) Object.assign(market, { mode: 'error', error: cleanError(error) });
+  }
+  if (generation === market.generation) renderView();
+}
+
+function transferMetrics(entry) {
+  const { elapsedMs, averageSpeed, currentSpeed, remainingMs } = entry.metrics;
+  const downloading = entry.phase === 'downloading';
+  const metrics = el('dl', 'transfer-metrics');
+  const fields = [
+    ...(downloading ? [['当前速度', speed(currentSpeed), '最近约 4 秒的下载速度']] : []),
+    ['已用时间', duration(elapsedMs), '累计传输时间，暂停、校验和安装期间不计时'],
+    ...(downloading ? [['预计剩余', duration(remainingMs, Math.ceil), '按当前下载速度估算']] : []),
+    ['平均速度', speed(averageSpeed), '按任务实际下载字节和累计传输时间计算']
+  ];
+  for (const [label, value, description] of fields) {
+    const field = el('div');
+    field.title = description;
+    field.append(el('dt', '', label), el('dd', '', value));
+    metrics.append(field);
+  }
+  return metrics;
+}
+
+function renderTransfers() {
+  $('transfer-error').textContent = state.transferError;
+  $('transfer-error').hidden = !state.transferError;
+  const entries = [...state.transfers].reverse();
+  $('transfer-list').replaceChildren(...(entries.length ? entries.map(entry => {
+    const needsSource = entry.needsSource && entry.phase !== 'done';
+    const retry = needsSource ? route('查找模型', 'market', 'secondary', 'magnifying-glass')
+      : taskButton(entry, entry.kind === 'release' ? 'release:install' : 'market:download', entry.tag || entry.id);
+    const label = taskPhases[entry.phase];
+    const amount = entry.bytes ? bytes(entry.bytes) : '0 B';
+    const details = entry.error || (entry.total
+      ? amount + ' / ' + bytes(entry.total) + ' · ' + (Math.min(1, entry.bytes / entry.total) * 100).toFixed(1) + '%'
+      : entry.bytes ? amount : '');
+    const progress = el('progress');
+    progress.setAttribute('aria-label', entry.label + ' 下载进度');
+    if (entry.total) {
+      progress.max = entry.total;
+      progress.value = entry.bytes;
+    }
+    const element = row({
+      name: entry.label,
+      description: [details, needsSource ? '在原仓库里选择同一文件即可续传旧版留下的下载分片。' : ''].filter(Boolean).join(' · '),
+      glyph: entry.kind === 'release' ? 'package' : 'cube',
+      children: [pill(label, entry.phase === 'done' ? 'green' : entry.phase === 'error' ? 'red' : ''), ...(retry ? [retry] : [])],
+      extra: 'transfer-row'
+    });
+    const text = element.querySelector('.row-text');
+    if (entry.phase !== 'done') text.append(progress);
+    if (entry.phase === 'downloading' || entry.metrics.elapsedMs > 0) text.append(transferMetrics(entry));
+    return element;
+  }) : [empty('download-simple', '没有下载任务', '引擎和模型的下载进度会显示在这里。')]));
+}
+
+function renderSettings() {
+  const { hardware, settings } = state;
+  const rows = hardware.gpus.map(gpu => row({
+    name: gpu.name, description: 'CUDA 计算能力 ' + gpu.capability + ' · 驱动 ' + gpu.driver + ' · ' + bytes(gpu.memory * 1024 ** 2), glyph: 'graphics-card'
+  }));
+  if (!rows.length) rows.push(row({ name: 'NVIDIA GPU', description: '未检测到 GPU 信息。', glyph: 'graphics-card' }));
+  rows.push(row({
+    name: 'Python 3.12+', glyph: 'terminal-window', description: hardware.python === null ? '检测中' : hardware.python ? '已检测到' : '未检测到，可选择已安装的可执行文件。'
+  }));
+  $('hardware-list').replaceChildren(...rows);
+  $('python-path').textContent = settings.pythonPath || '自动检测系统 Python';
+  $('model-path').textContent = settings.modelDir;
+}
+
+function renderTest() {
+  const { service, settings } = state;
+  const ready = service.reachable && ['running', 'loading'].includes(service.phase);
+  $('test-open').disabled = !servicePageAvailable();
+  $('test-submit').disabled = !ready || testRunning || !harnessEditor?.current();
+  $('test-submit').hidden = testRunning;
+  $('test-cancel').hidden = !testRunning;
+  $('test-prompt').readOnly = testRunning;
+  $('test-file-list').inert = testRunning;
+  const model = settings.models.find(item => item.id === service.modelId);
+  $('test-target').textContent = ready ? model?.name || service.modelName || '当前模型' : '服务尚未启动。';
+  $('test-target').title = ready ? service.url : '服务尚未就绪。请在工作台启动 Basalt。';
+  renderReasoning(service);
+  harnessEditor?.setDefaults(settings.harness, ready, $('test-effort-choices').children.length > 1);
+  harnessEditor?.lock(testRunning);
+  $('test-custom-effort').querySelector('input').disabled = testRunning || $('test-custom-effort').hidden;
+  renderMetrics();
+}
+
+function syncCustomEffort() {
+  const field = $('test-custom-effort');
+  field.hidden = $('test-effort').value !== 'custom';
+  field.querySelector('input').disabled = field.hidden;
+  for (const option of $('test-effort-choices').children) {
+    const active = option.dataset.effort === $('test-effort').value;
+    option.setAttribute('aria-pressed', String(active));
+    if (active) $('test-effort-label').textContent = option.textContent;
+  }
+}
+
+let reasoningKey;
+function renderReasoning(service) {
+  const profile = service.active && service.phase !== 'stopping' ? service.reasoning : null;
+  const pending = service.active && !['stopping', 'error'].includes(service.phase) && !profile;
+  const key = JSON.stringify([service.modelId, pending, profile]);
+  if (key === reasoningKey) return;
+  reasoningKey = key;
+  const select = $('test-effort');
+  const selected = select.value;
+  const levels = profile?.levels ?? [];
+  $('test-effort-choices').replaceChildren(...[{ value: '', label: 'Default' }, ...levels].map(({ value, label }) => {
+    const choice = button(label, 'ghost');
+    choice.dataset.effort = value;
+    return choice;
+  }));
+  select.value = levels.some(level => level.value === selected) ? selected : '';
+  syncCustomEffort();
+
+  const status = $('test-effort-status');
+  if (levels.length) {
+    status.textContent = (profile.family ? profile.family + ' · ' : '') + 'Supported levels: ' + levels.map(level => level.label).join(', ');
+  } else {
+    status.textContent = pending ? '正在确认当前模型支持的档位…'
+      : profile ? '当前模型的思考档位尚未确认。使用 Default。' : '启动服务后显示当前模型支持的档位。';
+  }
+  $('test-effort-menu').firstElementChild.title = status.textContent;
+}
+$('test-effort-choices').addEventListener('click', event => {
+  const choice = event.target.closest('[data-effort]');
+  if (!choice || testRunning) return;
+  $('test-effort').value = choice.dataset.effort;
+  syncCustomEffort();
+  $('test-effort-menu').open = false;
+  if (choice.dataset.effort === 'custom') $('test-custom-effort').querySelector('input').focus();
+  else $('test-effort-menu').firstElementChild.focus();
+});
+
+function renderTestAttachments() {
+  const list = $('test-file-list');
+  list.hidden = !testAttachments.length;
+  list.replaceChildren(...testAttachments.map(({ file, kind }, index) => {
+    const item = el('li', 'test-file');
+    const name = el('span', 'test-file-name', file.name);
+    name.title = file.name;
+    const remove = el('button', 'icon-button');
+    remove.type = 'button';
+    remove.title = '移除附件';
+    remove.setAttribute('aria-label', '移除 ' + file.name);
+    remove.append(icon('x'));
+    remove.addEventListener('click', () => {
+      testAttachments.splice(index, 1);
+      renderTestAttachments();
+      const remaining = list.querySelectorAll('button');
+      (remaining[Math.min(index, remaining.length - 1)] || $('test-attachment-menu').firstElementChild).focus();
+    });
+    item.append(icon(attachmentIcons[kind]), name, el('small', '', file.size ? bytes(file.size) : '0 B'), remove);
+    return item;
+  }));
+}
+
+for (const picker of document.querySelectorAll('[data-test-attachment]')) {
+  picker.addEventListener('click', () => {
+    const extensions = state?.attachmentExtensions[picker.dataset.testAttachment];
+    if (!extensions || testRunning) return;
+    const input = $('test-files');
+    input.accept = extensions.join(',');
+    $('test-attachment-menu').open = false;
+    input.click();
+  });
+}
+$('test-files').addEventListener('change', event => {
+  const input = event.currentTarget;
+  const formats = Object.entries(state?.attachmentExtensions ?? {});
+  const unsupported = [];
+  for (const file of input.files) {
+    const dot = file.name.lastIndexOf('.');
+    const ext = dot < 0 ? '' : file.name.slice(dot).toLowerCase();
+    const kind = formats.find(([, extensions]) => extensions.includes(ext))?.[0];
+    if (kind) testAttachments.push({ file, kind });
+    else unsupported.push(file.name);
+  }
+  if (unsupported.length) toast('不支持的附件格式 · ' + unsupported.join('、'), true);
+  input.value = '';
+  renderTestAttachments();
+});
+
+function renderView() {
+  if (!state) return;
+  const active = document.activeElement;
+  const target = active?.dataset?.cmd;
+  const value = active?.dataset?.value;
+  const page = $('view-' + view);
+  const renderers = { dashboard: renderDashboard, service: () => { $('service-address').textContent = state.service.url; },
+    api: () => apiEditor.update(state.service, servicePageAvailable()),
+    docs: () => documentEditor.update(state),
+    models: renderModels, market: renderMarket,
+    releases: renderReleases, test: renderTest, settings: renderSettings, transfers: renderTransfers,
+    profile: () => profileEditor.update(state) };
+  renderers[view]?.();
+  if (target && !active.isConnected) {
+    const replacement = [...page.querySelectorAll('[data-cmd]')].find(element =>
+      element.dataset.cmd === target && element.dataset.value === value && !element.disabled);
+    replacement?.focus({ preventScroll: true });
+  }
+}
+
+function renderMetrics() {
+  const time = value => value != null ? (value / 1000).toFixed(2) + ' s' : '—';
+  const count = value => Number.isFinite(value) ? value.toLocaleString(document.documentElement.lang) : '—';
+  const contextLimit = testStats.contextLimit ?? (state?.service.active ? state.service.contextLimit : null);
+  const context = contextLimit ? count(testStats.promptTokens) + ' / ' + count(contextLimit) : count(testStats.promptTokens);
+  $('test-metrics').replaceChildren(...[
+    ['上下文', context], ['生成速度', testStats.rate != null ? testStats.rate.toFixed(1) + ' tok/s' : '—'],
+    ['首 Token', time(testStats.ttft)], ['总耗时', time(testStats.duration)],
+    ['生成 Token', count(testStats.completionTokens)]
+  ].map(([label, value]) => {
+    const metric = el('div');
+    metric.append(el('dt', '', label), el('dd', '', value));
+    return metric;
+  }));
+}
+
+function cleanError(error) {
+  return String(error?.message ?? error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+}
+
+async function invoke(command, ...args) {
+  try { return await api[command](...args); }
+  catch (error) { toast(cleanError(error), true); }
+}
+
+async function runTest(form, regenerate) {
+  if (testRunning || !harnessEditor.current()) return;
+  const input = regenerate || readForm(form);
+  if (!regenerate && !input.prompt.trim() && !testAttachments.length) {
+    toast('请填写提示词或添加附件。');
+    return;
+  }
+  input.session = harnessEditor.current();
+  testRunning = true;
+  testStats = {};
+  hasOutput = false;
+  streamingOutput = '';
+  streamingReasoning = '';
+  harnessEditor.begin(regenerate?.turn);
+  $('test-output').textContent = '';
+  $('test-output').hidden = false;
+  $('test-reasoning').hidden = true;
+  $('test-reasoning').lastElementChild.textContent = '';
+  showTestPrompt(input.prompt, testAttachments.map(({ file }) => file.name));
+  $('test-tool-trace').replaceChildren();
+  $('test-context').hidden = true;
+  $('test-result-status').textContent = regenerate ? '正在重新生成…' : testAttachments.length ? '正在准备附件，等待模型响应…' : '等待模型响应…';
+  $('test-result-status').classList.remove('error');
+  renderTest();
+  if (regenerate) harnessEditor.scrollToLive();
+  else harnessEditor.scrollToEnd();
+  try {
+    const result = regenerate ? await api['test:regenerate'](input) : await api['test:run'](input, testAttachments.map(({ file }) => file));
+    if (result.cancelled) {
+      harnessEditor.restore();
+      $('test-result-status').textContent = '请求已取消';
+    } else {
+      if (!regenerate) {
+        form.elements.prompt.value = '';
+        testAttachments.length = 0;
+        renderTestAttachments();
+      }
+      harnessEditor.render(result.session, regenerate?.turn);
+    }
+  } catch (error) {
+    harnessEditor.restore();
+    $('test-result-status').textContent = cleanError(error);
+    $('test-result-status').classList.add('error');
+  } finally {
+    testRunning = false;
+    cancelAnimationFrame(streamFrame);
+    streamFrame = 0;
+    renderTest();
+    if (view === 'test' && !regenerate) form.elements.prompt.focus({ preventScroll: true });
+  }
+}
+
+function showTestPrompt(prompt, files = []) {
+  const element = $('test-latest-prompt');
+  renderHarnessMarkdown(element, prompt);
+  element.hidden = !prompt;
+  $('test-latest-files').textContent = files.join(' · ');
+  $('test-latest-files').hidden = !files.length;
+}
+
+function renderTestTurn(turn, changed) {
+  testStats = turn || {};
+  $('test-result-status').textContent = turn ? turn.finish === 'length' ? '已达到服务端生成上限' : '测试完成' : '等待测试';
+  $('test-result-status').classList.remove('error');
+  $('test-context').textContent = turn?.contextStatus || '';
+  $('test-context').hidden = !turn?.contextStatus;
+  if (changed && testAttachments.length) {
+    testAttachments.length = 0;
+    renderTestAttachments();
+  }
+  renderMetrics();
+  if (state && view === 'test') renderTest();
+}
+
+document.addEventListener('click', event => {
+  const clicked = event.target.closest('button');
+  if (!clicked || clicked.disabled) return;
+  const { view: target, cmd, value, close } = clicked.dataset;
+  if (clicked.id === 'docs-nav') documentEditor.resetSearch();
+  if (target) navigate(target);
+  if (close) $(close).close();
+  if (!cmd) return;
+  if (cmd === 'ui:market-files') void showMarketFiles(value);
+  else if (cmd === 'ui:market-back') void searchMarket(market.term || '');
+  else void invoke(cmd, value);
+});
+
+function listenForm(id, handler) {
+  $(id).addEventListener('submit', event => {
+    event.preventDefault();
+    void handler(event.currentTarget);
+  });
+}
+
+listenForm('market-search', () => searchMarket($('market-query').value));
+listenForm('test-form', runTest);
+$('test-prompt').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  if (!$('test-submit').disabled) $('test-form').requestSubmit($('test-submit'));
+});
+listenForm('settings-form', async form => {
+  try {
+    await api['settings:save'](readForm(form));
+    toast('设置已保存');
+  } catch (error) { toast(cleanError(error), true); }
+});
+
+const harnessSettingsForm = $('harness-settings');
+function populateHarnessSettings(snapshot) {
+  const { harness } = snapshot.settings;
+  populate(harnessSettingsForm, harness);
+  const checked = new Set(harness.autoAllowlist);
+  const groups = [['工具', snapshot.allowlistChoices.filter(item => !item.command)],
+    ['预设子命令', snapshot.allowlistChoices.filter(item => item.command)]];
+  $('harness-allowlist-items').replaceChildren(...groups.map(([name, items]) => {
+    const group = el('fieldset', 'harness-allowlist-group');
+    group.append(el('legend', '', name));
+    for (const { key, name, command } of items) {
+      const row = el('label');
+      const toggle = el('input');
+      toggle.type = 'checkbox';
+      toggle.checked = checked.has(key);
+      toggle.dataset.allowlistKey = key;
+      row.append(toggle, el('code', '', command ? name + ' · ' + command : name));
+      group.append(row);
+    }
+    return group;
+  }));
+}
+
+listenForm('harness-settings', async form => {
+  try {
+    const autoAllowlist = [...form.querySelectorAll('[data-allowlist-key]:checked')].map(input => input.dataset.allowlistKey);
+    await api['settings:harness']({ ...readForm(form), autoAllowlist });
+    toast('测试设置已保存');
+  } catch (error) { toast(cleanError(error), true); }
+});
+
+$('settings-locale').addEventListener('change', async event => {
+  const field = event.currentTarget;
+  try { await api['settings:locale'](field.value); }
+  catch (error) { field.value = state.settings.locale; toast(cleanError(error), true); }
+});
+
+const proxyForm = $('proxy-form');
+function syncProxyForm() {
+  const custom = $('proxy-mode').value === 'custom';
+  $('proxy-custom').hidden = !custom;
+  proxyForm.elements.address.required = custom;
+}
+$('proxy-mode').addEventListener('change', syncProxyForm);
+listenForm('proxy-form', async form => {
+  const submit = form.querySelector('button[type=submit]');
+  submit.disabled = true;
+  try {
+    await api['settings:proxy'](readForm(form));
+    populate(form, (await api.snapshot()).settings.proxy);
+    syncProxyForm();
+    toast('代理设置已保存');
+  } catch (error) { toast(cleanError(error), true); }
+  finally { submit.disabled = false; }
+});
+
+const engineDialog = $('engine-source-dialog');
+const engineForm = $('engine-source-form');
+const engineMode = $('engine-source-mode');
+const engineError = $('engine-source-error');
+let enginePath = '';
+let engineBusy = false;
+
+function syncEngineSource() {
+  const link = engineMode.value === 'link';
+  $('engine-link-field').hidden = !link;
+  $('engine-local-field').hidden = link;
+  $('engine-sha-field').hidden = engineMode.value === 'folder';
+  $('engine-root-note').hidden = engineMode.value !== 'folder';
+  engineForm.elements.url.required = link;
+  engineForm.elements.tag.required = !link;
+  $('engine-source-path').textContent = enginePath || '尚未选择路径';
+  engineError.hidden = true;
+}
+
+async function engineSourceAction(work) {
+  if (engineBusy) return;
+  engineBusy = true;
+  engineForm.inert = true;
+  engineError.hidden = true;
+  try { await work(); }
+  catch (error) {
+    engineError.textContent = cleanError(error);
+    engineError.hidden = false;
+  } finally {
+    engineForm.inert = false;
+    engineBusy = false;
+  }
+}
+
+$('engine-source-button').addEventListener('click', () => {
+  engineForm.reset();
+  enginePath = '';
+  syncEngineSource();
+  engineDialog.showModal();
+});
+engineMode.addEventListener('change', () => {
+  enginePath = '';
+  engineForm.elements.tag.value = '';
+  syncEngineSource();
+});
+engineDialog.addEventListener('cancel', event => { if (engineBusy) event.preventDefault(); });
+$('engine-source-choose').addEventListener('click', () => void engineSourceAction(async () => {
+  const choice = await api['release:choose'](engineMode.value);
+  if (!choice) return;
+  enginePath = choice.path;
+  engineForm.elements.tag.value = choice.tag;
+  syncEngineSource();
+}));
+listenForm('engine-source-form', form => engineSourceAction(async () => {
+  const { mode, url, tag, checksum } = readForm(form);
+  const message = mode === 'link' ? await api['release:link'](url, checksum) :
+    await api['release:import']({ mode, path: enginePath, tag: tag.trim(), checksum });
+  engineDialog.close();
+  toast(message);
+}));
+async function updateToken(value, notice) {
+  const controls = [$('clear-token'), $('token-form').querySelector('button[type="submit"]')];
+  for (const control of controls) control.disabled = true;
+  try {
+    await api['market:token'](value);
+    $('token-dialog').close();
+    toast(notice);
+  } catch (error) {
+    toast(cleanError(error), true);
+  } finally {
+    for (const control of controls) control.disabled = false;
+  }
+}
+listenForm('token-form', form => {
+  const token = form.elements.token.value.trim();
+  if (token) return updateToken(token, '访问令牌已加密保存');
+});
+$('clear-token').addEventListener('click', () => void updateToken('', '已清除本机保存的访问令牌'));
+$('token-button').addEventListener('click', () => $('token-dialog').showModal());
+$('token-dialog').addEventListener('close', () => $('token-form').reset());
+async function copy(text) {
+  try {
+    await api['clipboard:write'](text);
+    toast('已复制到剪贴板');
+  } catch (error) { toast(cleanError(error), true); }
+}
+$('copy-logs').addEventListener('click', () => void copy($('logs').textContent));
+
+function drawTerrain() {
+  const canvas = $('terrain');
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const dpr = window.devicePixelRatio;
+  canvas.width = Math.ceil(width * dpr);
+  canvas.height = Math.ceil(height * dpr);
+  const context = canvas.getContext('2d');
+  context.scale(dpr, dpr);
+  const unit = Math.max(width / 620, .65);
+  context.translate(width * .62, height * .44);
+  context.scale(unit, unit);
+
+  const haze = context.createRadialGradient(40, -12, 5, 40, -12, 260);
+  haze.addColorStop(0, '#71e6b22b');
+  haze.addColorStop(.55, '#406e6617');
+  haze.addColorStop(1, '#26454000');
+  context.fillStyle = haze;
+  context.fillRect(-450, -230, 900, 460);
+
+  for (let y = -180; y < 180; y += 15) {
+    for (let x = -360; x < 300; x += 15) {
+      context.fillStyle = (x + y) % 5 === 0 ? '#8eb1ab32' : '#a3cab623';
+      context.fillRect(x, y, 1.2, 1.2);
+    }
+  }
+
+  // Sample nested, offset contours and project them into an oblique view.
+  for (let level = 0; level < 29; level++) {
+    const fraction = level / 28;
+    const radius = 26 + 230 * fraction;
+    const z = 62 * (1 - fraction) ** 1.25 - 2;
+    context.beginPath();
+    for (let step = 0; step <= 260; step++) {
+      const angle = step * Math.PI / 130;
+      const contour = radius * (1 + .15 * Math.sin(3 * angle + .7 * fraction)
+        + .12 * Math.sin(5 * angle + 1.5 * fraction) + .045 * Math.sin(11 * angle - 2 * fraction)
+        + .045 * Math.cos(17 * angle + 4 * fraction));
+      const x = Math.cos(angle) * contour * 1.2 - 31 * (1 - fraction);
+      const y = Math.sin(angle) * contour * .36 + x * .125 - z + 7 * Math.cos(angle * 2);
+      if (step === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.closePath();
+    context.strokeStyle = 'rgba(118, 227, 185,' + (level % 5 === 0 ? .47 : .18 + .12 * (1 - fraction)) + ')';
+    context.lineWidth = level % 5 === 0 ? 1.15 : .75;
+    context.stroke();
+  }
+  for (const [x, y] of [[-34, -57], [185, 27], [-125, 11], [119, -39]]) {
+    context.strokeStyle = '#a3f7d58d';
+    context.fillStyle = '#b4fbe5';
+    context.beginPath();
+    context.arc(x, y, 5, 0, 2 * Math.PI);
+    context.stroke();
+    context.fillRect(x - 1, y - 1, 2, 2);
+  }
+}
+
+new ResizeObserver(drawTerrain).observe($('terrain'));
+new ResizeObserver(syncServiceBounds).observe($('service-surface'));
+const documentEditor = api && createDocumentEditor({ api, el, button, cleanError });
+const harnessEditor = api && createHarnessEditor({ api, el, onSession: renderTestTurn, onError: error => toast(cleanError(error), true),
+  onCopy: text => void copy(text), onRegenerate: target => void runTest($('test-form'), target),
+  onToolApproval: () => { if (view !== 'test') toast('模型测试正在等待工具授权'); } });
+const profileEditor = api && createProfileEditor({ api, el, button, pill, toast, cleanError, findDocumentation: (key, paths) => {
+  navigate('docs');
+  if (view === 'docs') void documentEditor.findSetting(key, paths);
+} });
+const apiEditor = api && createApiEditor({ api, el, button, pill, copy, cleanError });
+if (api) bindDesktopUpdate({ api, el, cleanError, syncServiceBounds });
+renderMetrics();
+if (api) {
+  api['on:state'](snapshot => {
+    if (state?.settings.locale !== snapshot.settings.locale) setInterfaceLocale(snapshot.settings.locale);
+    if (JSON.stringify(state?.settings.harness) !== JSON.stringify(snapshot.settings.harness)) populateHarnessSettings(snapshot);
+    state = snapshot;
+    renderGlobal();
+    renderView();
+  });
+  api['on:log'](text => {
+    const log = $('logs');
+    const follow = log.scrollHeight - log.scrollTop - log.clientHeight < 55;
+    log.textContent = (log.textContent + text).slice(-90000);
+    if (follow) log.scrollTop = log.scrollHeight;
+  });
+  api['on:log-reset'](() => { $('logs').textContent = ''; });
+  api['on:service-page-status'](status => {
+    const message = $('service-page-status');
+    message.hidden = status === 'ready';
+    message.classList.toggle('error', status === 'error');
+    message.textContent = status === 'error' ? '无法加载服务状态。请点击刷新。' : '正在加载服务状态…';
+  });
+  api['on:test-delta'](delta => {
+    if (!testRunning) return;
+    streamingOutput += delta.content;
+    streamingReasoning += delta.reasoning;
+    if (!hasOutput) {
+      hasOutput = true;
+      testStats.ttft = delta.ttft;
+      $('test-result-status').textContent = '正在生成…';
+      renderMetrics();
+    }
+    if (!streamFrame) streamFrame = requestAnimationFrame(() => {
+      streamFrame = 0;
+      if (!testRunning) return;
+      const follow = harnessEditor.nearEnd();
+      $('test-output').hidden = !streamingOutput;
+      renderHarnessMarkdown($('test-output'), streamingOutput);
+      $('test-reasoning').hidden = !streamingReasoning;
+      renderHarnessMarkdown($('test-reasoning').lastElementChild, streamingReasoning);
+      if (follow) harnessEditor.scrollToEnd();
+    });
+  });
+  api.snapshot().then(snapshot => {
+    state = snapshot;
+    setInterfaceLocale(snapshot.settings.locale);
+    if (snapshot.logs) $('logs').textContent = snapshot.logs;
+    populate($('settings-form'), snapshot.settings);
+    populateHarnessSettings(snapshot);
+    populate(proxyForm, snapshot.settings.proxy);
+    syncProxyForm();
+    renderGlobal();
+    renderView();
+  }).catch(error => toast(cleanError(error), true));
+  void harnessEditor.init();
+}

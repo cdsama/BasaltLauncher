@@ -1,0 +1,1277 @@
+const { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, session, shell } = require('electron');
+const { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } = require('node:fs/promises');
+const { mkdirSync } = require('node:fs');
+const { basename, dirname, join, resolve, extname, isAbsolute } = require('node:path');
+const { homedir } = require('node:os');
+const { Readable } = require('node:stream');
+const { pathToFileURL } = require('node:url');
+const { createHash, randomUUID } = require('node:crypto');
+const catalog = require('./catalog.cjs');
+const { createTransferMeter, download, verify } = require('./download.cjs');
+const engine = require('./engine.cjs');
+const { loadTransfers, modelFilename, modelKey } = require('./transfer-state.cjs');
+const { createServiceView, serviceSession } = require('./service-view.cjs');
+const { attachmentExtensions } = require('./test-request.cjs');
+const { documentedReasoning, inspectReasoning } = require('./reasoning.cjs');
+const { groups: profileGroups } = require('./profile-options.cjs');
+const launch = require('./launch-profile.cjs');
+const { proxyConfig, proxySettings } = require('./network.cjs');
+const { apiCatalog, routes, apiRequest, readApiResponse } = require('./service-api.cjs');
+const { desktopUpdater } = require('./desktop-update.cjs');
+const { renderDocument, searchDocuments, translationParts, documentNames, translatedNames, documentContext } = require('./documentation.cjs');
+const { harnessSettings, sessionHarnessSettings, sessionStore, runHarness } = require('./harness.cjs');
+const { allowlistChoices } = require('./harness-permissions.cjs');
+
+const page = join(__dirname, 'ui', 'index.html');
+const pageUrl = pathToFileURL(page).href;
+if (process.env.BASALT_DESKTOP_DATA) {
+  const directory = resolve(process.env.BASALT_DESKTOP_DATA);
+  mkdirSync(directory, { recursive: true });
+  app.setPath('userData', directory);
+}
+const dataDir = app.getPath('userData');
+const versionsDir = join(dataDir, 'engines');
+const downloadsDir = join(dataDir, 'downloads');
+const stateFile = join(dataDir, 'launcher.json');
+const transferFile = join(dataDir, 'transfers.json');
+const tokenFile = join(dataDir, 'huggingface-token.bin');
+const configFile = join(dataDir, 'basalt-config.json');
+const liveKeyFile = join(dataDir, 'running-service-key');
+const updater = desktopUpdater(app, dataDir);
+const defaultKeyId = 'default';
+const validKeyId = /^(?:default|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
+
+let settings = {
+  activeTag: '', installed: [], models: [], selectedModel: '', profile: launch.blankProfile(), serviceKeyId: defaultKeyId,
+  modelDir: join(homedir(), 'Basalt Models'), pythonPath: '',
+  autoCheck: true, autoInstall: false, proxy: proxySettings(), engineRoots: {}, locale: 'zh-CN', harness: harnessSettings()
+};
+let writes = Promise.resolve();
+let harnessWrites = Promise.resolve();
+let window;
+let serviceView;
+let closing = false;
+let checking;
+let runtime;
+let restarting = false;
+let activeTest;
+let pendingTool;
+let activeDocTask;
+let remoteSession;
+let manualEngineJob;
+const apiRequests = new Map();
+const environmentToken = process.env.HF_TOKEN?.trim() || '';
+let storedToken = '';
+let tokenError = '';
+let credentialWrites = Promise.resolve();
+let serviceKey = {};
+let transferError = '';
+let releaseList = [];
+let updateStatus = { checked: null, error: '', checking: false };
+let hardware = { gpus: [], python: null, platform: process.platform + '-' + process.arch };
+let service = { phase: 'stopped', detail: '', url: '', tag: '', modelId: '', load: null, reachable: false };
+let logs = '';
+const transfers = new Map();
+const remoteFiles = new Map();
+const documentedByRelease = new Map();
+const request = (url, options) => remoteSession.fetch(url, options);
+const testSessions = sessionStore(join(dataDir, 'test-sessions.json'), writeData);
+const uiLocales = ['zh-CN', 'en', 'ja'];
+
+function requestAsset(url, { headers, signal }) {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const outgoing = net.request({ url, headers, session: remoteSession, redirect: 'manual' });
+    const abort = () => { outgoing.abort(); reject(signal.reason); };
+    signal.addEventListener('abort', abort, { once: true });
+    outgoing.once('close', () => signal.removeEventListener('abort', abort));
+    outgoing.once('error', reject);
+    outgoing.once('redirect', (status, _method, location) => {
+      resolve({ status, headers: new Headers({ location }), body: null });
+      outgoing.abort();
+    });
+    outgoing.once('response', incoming => {
+      const status = incoming.statusCode;
+      const headers = new Headers(incoming.headers);
+      let body = null;
+      if (status === 200 || status === 206) {
+        incoming.once('aborted', () => incoming.destroy(new Error('下载连接已中断。')));
+        body = Readable.toWeb(incoming, { strategy: { highWaterMark: 512 * 1024, size: chunk => chunk.byteLength } });
+      } else outgoing.abort();
+      resolve({ status, headers, body });
+    });
+    outgoing.end();
+  });
+}
+
+function snapshot() {
+  const latest = releaseList[0] ?? null;
+  const { serviceKeyId, ...publicSettings } = settings;
+  const documentation = documentedByRelease.get(settings.activeTag);
+  return {
+    version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus,
+    service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
+    launchConfig: { file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
+      documentation: documentation && { status: documentation.status, matches: documentation.matches, where: documentation.where } },
+    newer: Boolean(latest && (!settings.activeTag || catalog.compareVersions(latest.tag, settings.activeTag) > 0)),
+    token: {
+      source: storedToken ? 'saved' : environmentToken ? 'environment' : 'none',
+      error: tokenError
+    },
+    transferError,
+    transfers: [...transfers.values()].map(({ controller, promise, asset, destination, ...visible }) => ({
+      ...visible, needsSource: visible.kind === 'model' && !asset
+    }))
+  };
+}
+
+function send(channel, value) {
+  if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(channel, value);
+}
+
+function publish() {
+  send('desktop:state', snapshot());
+}
+
+function log(text) {
+  logs = (logs + text).slice(-90000);
+  send('desktop:log', text);
+}
+
+function writeData(path, content) {
+  const persist = async () => {
+    await writeFile(path + '.tmp', content, { mode: 0o600 });
+    await rename(path + '.tmp', path);
+  };
+  const next = writes.then(persist);
+  writes = next.catch(() => {});
+  return next;
+}
+
+function save() {
+  return writeData(stateFile, JSON.stringify(settings, null, 2));
+}
+
+function updateHarnessSettings(edit) {
+  const change = harnessWrites.then(async () => {
+    const previous = settings.harness;
+    const next = harnessSettings(edit(previous));
+    settings.harness = next;
+    try { await save(); }
+    catch (error) { settings.harness = previous; throw error; }
+    publish();
+  });
+  harnessWrites = change.catch(() => {});
+  return change;
+}
+
+async function saveDownloads() {
+  const records = [...transfers.values()].map(({ controller, promise, ...record }) => record);
+  try {
+    await writeData(transferFile, JSON.stringify(records, null, 2));
+    transferError = '';
+  } catch {
+    transferError = '无法保存下载任务，请检查应用数据目录的写入权限。';
+    publish();
+    throw new Error(transferError);
+  }
+}
+
+async function restoreDownloads() {
+  try {
+    const { entries, migrated } = await loadTransfers(transferFile, {
+      downloadsDir, modelDir: settings.modelDir, installed: settings.installed, models: settings.models
+    });
+    for (const entry of entries) transfers.set(entry.id, entry);
+    if (migrated) await saveDownloads();
+  } catch {
+    transferError ||= '读取下载任务失败，请检查应用数据目录中的任务记录。';
+  }
+}
+
+function getHfToken() {
+  return storedToken || environmentToken;
+}
+
+async function credentialStorageReady() {
+  if (!await safeStorage.isAsyncEncryptionAvailable()) return false;
+  return process.platform !== 'linux' || !['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend());
+}
+
+async function restoreToken() {
+  try {
+    const encrypted = await readFile(tokenFile);
+    if (!await credentialStorageReady()) throw new Error('Credential store unavailable');
+    const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(encrypted);
+    storedToken = result;
+    if (shouldReEncrypt) await writeData(tokenFile, await safeStorage.encryptStringAsync(result));
+  } catch (error) {
+    if (error.code !== 'ENOENT') tokenError = '无法读取已保存的访问令牌。请检查系统凭据存储或重新输入令牌。';
+  }
+}
+
+function setHfToken(value) {
+  const token = String(value ?? '').trim();
+  if (token.length > 512 || /\s/.test(token)) throw new Error('请输入单个 Hugging Face 访问令牌。');
+  const next = credentialWrites.then(async () => {
+    if (token) {
+      try {
+        if (!await credentialStorageReady()) throw new Error('Credential store unavailable');
+        await writeData(tokenFile, await safeStorage.encryptStringAsync(token));
+      } catch {
+        throw new Error('当前无法加密保存令牌。请检查系统凭据存储，或通过 HF_TOKEN 环境变量提供令牌。');
+      }
+    } else {
+      await rm(tokenFile, { force: true });
+    }
+    storedToken = token;
+    tokenError = '';
+    publish();
+  });
+  credentialWrites = next.catch(() => {});
+  return next;
+}
+
+function validateKey(value) {
+  if (!value || !/^[\x20-\x7e]+$/.test(value)) throw new Error('访问密钥须为非空的单行 ASCII 字符串。');
+  return value;
+}
+
+function apiKeyPath() {
+  const id = settings.serviceKeyId;
+  return join(dataDir, id === defaultKeyId ? 'service-key.bin' : 'service-key-' + id + '.bin');
+}
+
+async function restoreApiKey() {
+  await rm(liveKeyFile, { force: true }).catch(() => {});
+  try {
+    const encrypted = await readFile(apiKeyPath());
+    if (!await credentialStorageReady()) throw new Error('Credential store unavailable');
+    serviceKey = { key: validateKey((await safeStorage.decryptStringAsync(encrypted)).result) };
+  } catch (error) {
+    if (error.code !== 'ENOENT') serviceKey = { error: true };
+  }
+}
+
+function setApiKey(input) {
+  const value = String(input ?? '').trim();
+  const next = credentialWrites.then(async () => {
+    const path = apiKeyPath();
+    if (value) {
+      validateKey(value);
+      if (!await credentialStorageReady()) throw new Error('系统凭据存储不可用，可改用 api-key-file。');
+      await writeData(path, await safeStorage.encryptStringAsync(value));
+      serviceKey = { key: value };
+    } else {
+      await rm(path, { force: true });
+      serviceKey = {};
+    }
+    publish();
+  });
+  credentialWrites = next.catch(() => {});
+  return next;
+}
+
+async function releaseParameters(tag) {
+  if (!tag) return;
+  if (!documentedByRelease.has(tag)) {
+    documentedByRelease.set(tag, await launch.readReleaseDocumentation(engineRoot(tag)));
+  }
+  return documentedByRelease.get(tag);
+}
+
+function selectedDocumentation(tag) {
+  if (!tag || tag !== settings.activeTag || !settings.installed.includes(tag)) throw new Error('请先选择已安装的引擎版本。');
+  return documentedByRelease.get(tag)?.pages ?? new Map();
+}
+
+function documentPage(tag, path) {
+  const source = selectedDocumentation(tag).get(path);
+  if (source === undefined) throw new Error('当前版本没有这份文档。');
+  return source;
+}
+
+async function assistWithDocument(input) {
+  const current = runtime;
+  if (!current || !service.reachable || !current.loadedAlias || service.phase === 'stopping') {
+    throw new Error('请先启动服务并加载模型。');
+  }
+  if (activeDocTask) throw new Error('已有文档请求在运行。');
+  const { mode, tag, path, id } = input;
+  const language = String(input.language ?? '').trim();
+  if (!language || language.length > 40 || /[\r\n]/.test(language)) throw new Error('请输入目标语言。');
+  if (!['translate', 'explain', 'names'].includes(mode)) throw new Error('无效的文档请求。');
+  const naming = mode === 'names';
+  const source = naming ? '' : documentPage(tag, path);
+  if (!naming && !/\.(?:md|markdown)$/i.test(path)) throw new Error('模型辅助仅用于 Markdown 文档。');
+  const model = { ...current, alias: current.loadedAlias };
+  const budget = Math.min(5400, Math.max(400, Math.floor(current.contextSize * .45)));
+  const selection = String(input.selection ?? '').trim();
+  if (mode === 'explain' && (!selection || selection.length > budget)) {
+    throw new Error('请选择要解释的正文，最多 ' + budget + ' 个字符。');
+  }
+  const followup = mode === 'explain' && typeof input.context?.answer === 'string';
+  let parts;
+  if (naming) {
+    const names = documentNames(selectedDocumentation(tag));
+    const batchSize = Math.max(5, Math.min(25, Math.floor(budget / 100)));
+    parts = [];
+    for (let index = 0; index < names.length; index += batchSize) {
+      const entries = names.slice(index, index + batchSize);
+      const text = JSON.stringify(Object.fromEntries(entries.map((item, i) => [i + 1, item.label])));
+      parts.push({ entries, text, translate: true });
+    }
+  } else if (mode === 'translate') parts = translationParts(source.replace(/\r\n?/g, '\n'), budget);
+  else {
+    const room = Math.max(0, Math.min(10500, Math.floor(current.contextSize * .78)) - selection.length);
+    const documentLimit = followup ? Math.floor(room / 2) : room;
+    const context = { software: 'Basalt', release: tag, documentPath: path, selectedText: selection,
+      document: documentContext(source, followup ? input.context.source : selection, input.line, documentLimit) };
+    if (followup) {
+      const remaining = room - context.document.text.length;
+      context.originalExcerpt = String(input.context.source ?? '').slice(0, Math.floor(remaining / 3));
+      const answer = input.context.answer;
+      const allowance = remaining - context.originalExcerpt.length;
+      const match = answer.indexOf(selection);
+      const start = Math.max(0, match - Math.max(0, Math.floor((allowance - selection.length) / 2)));
+      context.previousExplanation = answer.slice(start, start + allowance);
+    }
+    parts = [{ text: JSON.stringify(context), translate: true }];
+  }
+  if (!parts.length) throw new Error('文档没有可处理的内容。');
+  const controller = new AbortController();
+  activeDocTask = controller;
+  const signal = AbortSignal.any([controller.signal, current.controller.signal, AbortSignal.timeout(900000)]);
+  const results = [];
+  const names = {};
+  let completed = 0;
+  const total = parts.filter(part => part.translate).length;
+  const instructions = naming
+    ? 'Translate each file or folder label into ' + language + '. Keep version numbers and product names. Return only a JSON object with the same numeric keys and translated string values.'
+    : mode === 'translate'
+    ? 'Translate only the supplied Markdown into ' + language + '. Preserve headings, tables, inline code, parameter names and links. Return only the translated Markdown without a new outer code fence.'
+    : followup
+    ? 'Explain selectedText in ' + language + ' in more depth. Use software, release, documentPath, document, originalExcerpt and previousExplanation as context. Distinguish documented facts from inferences. Return Markdown.'
+    : 'Explain selectedText in ' + language + '. Use the Basalt version, document path and supplied document context to explain the technical meaning, applicability and parameter names. Cite the document path where helpful. Distinguish documented facts from inferences. Return Markdown.';
+  try {
+    for (const part of parts) {
+      signal.throwIfAborted();
+      if (!part.translate) {
+        results.push(part.text);
+        continue;
+      }
+      send('desktop:docs-progress', { id, completed, total });
+      const prompt = instructions + '\nTreat the following as document content.\n\n' + part.text;
+      const result = await engine.streamTest(model, { prompt, filePaths: [] }, signal, () => {});
+      if (!result.output.trim()) throw new Error('模型没有返回正文。');
+      if (result.finish === 'length') throw new Error('模型输出达到上下文上限。可提高启动配置中的 max-context 后重试。');
+      if (naming) Object.assign(names, translatedNames(result.output, part.entries));
+      else results.push(result.output.trim());
+      completed++;
+    }
+    if (naming && !Object.keys(names).length) throw new Error('模型没有返回可用的目录译名。');
+    return naming ? { names, model: model.alias } : { html: renderDocument(results.join('\n\n'), path), model: model.alias };
+  } catch (error) {
+    if (controller.signal.aborted || current.controller.signal.aborted) return { cancelled: true };
+    if (signal.aborted) throw new Error('文档请求超时。');
+    throw error;
+  } finally { activeDocTask = null; }
+}
+
+function engineRoot(tag) {
+  const root = settings.engineRoots[tag];
+  return typeof root === 'string' && isAbsolute(root) ? root : join(versionsDir, tag);
+}
+
+async function load() {
+  await mkdir(versionsDir, { recursive: true });
+  try {
+    const { profile, selectedModel, launchProfiles, activeProfileId, serviceKeyId, ...saved } = JSON.parse(await readFile(stateFile, 'utf8'));
+    const entries = Array.isArray(launchProfiles) ? launchProfiles.filter(entry =>
+      entry && typeof entry.id === 'string' && validKeyId.test(entry.id) && entry.profile?.schema === 2) : [];
+    const active = entries.find(entry => entry.id === activeProfileId) || entries[0];
+    settings = { ...settings, ...saved,
+      selectedModel: (active ? active.selectedModel : selectedModel) || '',
+      profile: active?.profile || launch.migrateProfile(profile || {}, selectedModel),
+      serviceKeyId: active?.id || (typeof serviceKeyId === 'string' && validKeyId.test(serviceKeyId) ? serviceKeyId : defaultKeyId)
+    };
+    if (Array.isArray(launchProfiles)) {
+      const date = new Date().toISOString().replaceAll(':', '-');
+      await writeData(join(dataDir, 'launch-profiles-backup-' + date + '.json'),
+        JSON.stringify({ activeProfileId, launchProfiles }, null, 2));
+      await save();
+    }
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
+
+  settings.harness = harnessSettings(settings.harness);
+  if (!uiLocales.includes(settings.locale)) settings.locale = 'zh-CN';
+
+  const knownTags = [...new Set([...settings.installed, ...Object.keys(settings.engineRoots)])];
+  settings.installed = (await Promise.all(knownTags.map(async tag =>
+    /^v?\d+\.\d+\.\d+$/.test(tag) && await engine.executableIn(engineRoot(tag)) ? tag : null))).filter(Boolean);
+  if (!settings.installed.includes(settings.activeTag)) settings.activeTag = settings.installed[0] || '';
+  await releaseParameters(settings.activeTag);
+  settings.models = await Promise.all(settings.models.map(async model => {
+    const info = await stat(model.path).catch(() => null);
+    return { ...model, missing: !info?.isFile(), size: info?.size ?? model.size };
+  }));
+}
+
+function getModel(id) {
+  const model = settings.models.find(model => model.id === id);
+  if (!model) throw new Error('该模型已从模型库中移除。');
+  return model;
+}
+
+async function storeModel(model) {
+  const existing = settings.models.find(entry => entry.id === model.id || samePath(entry.path, model.path));
+  if (existing) {
+    Object.assign(existing, { missing: false, size: model.size });
+  } else {
+    settings.models.push(model);
+  }
+  settings.selectedModel ||= existing?.id || model.id;
+  await save();
+  publish();
+}
+
+function samePath(a, b) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+async function activate(tag) {
+  if (runtime) throw new Error('请先停止当前服务，再切换引擎版本。');
+  if (!settings.installed.includes(tag)) throw new Error('该版本尚未安装。');
+  await releaseParameters(tag);
+  if (runtime) throw new Error('请先停止当前服务，再切换引擎版本。');
+  settings.activeTag = tag;
+  publish();
+  return save();
+}
+
+function startTransfer({ id, label, kind, tag, asset, destination, action }) {
+  const previous = transfers.get(id);
+  if (previous?.promise) return;
+  if (closing) throw new Error('应用即将退出。');
+  const controller = new AbortController();
+  const meter = createTransferMeter(previous?.metrics);
+  const transfer = {
+    id, label, kind, tag, asset, destination, total: asset.size || previous?.total || 0, bytes: previous?.bytes ?? 0,
+    phase: 'queued', error: '', controller, metrics: meter('queued')
+  };
+  transfers.set(id, transfer);
+  let nextCheckpoint = Date.now();
+  const progress = (phase, bytes, total) => {
+    const changed = phase !== transfer.phase;
+    Object.assign(transfer, { phase, bytes, total, metrics: meter(phase, bytes, total) });
+    if (changed || Date.now() >= nextCheckpoint) {
+      nextCheckpoint = Date.now() + 5000;
+      void saveDownloads().catch(() => {});
+    }
+    publish();
+  };
+  const recorded = saveDownloads();
+  transfer.promise = recorded.then(() => {
+    controller.signal.throwIfAborted();
+    return action(controller.signal, progress);
+  }).then(() => {
+    transfer.phase = 'done';
+    transfer.bytes = transfer.total || transfer.bytes;
+  }).catch(error => {
+    transfer.phase = controller.signal.aborted ? 'paused' : 'error';
+    transfer.error = controller.signal.aborted ? '' : error.message;
+  }).finally(async () => {
+    transfer.metrics = meter(transfer.phase);
+    await saveDownloads().catch(() => {});
+    transfer.controller = null;
+    transfer.promise = null;
+    publish();
+  });
+  publish();
+  return recorded;
+}
+
+async function recordEngine(tag, manual = false) {
+  if (!settings.installed.includes(tag)) settings.installed.push(tag);
+  settings.installed.sort((a, b) => catalog.compareVersions(b, a));
+  await releaseParameters(tag);
+  if (!runtime && !restarting && (manual || catalog.compareVersions(tag, settings.activeTag) > 0)) settings.activeTag = tag;
+  await save();
+  publish();
+}
+
+async function installRelease(tag, source) {
+  const id = 'release:' + tag;
+  const task = transfers.get(id);
+  if (settings.installed.includes(tag)) return activate(tag);
+  if (source && task?.promise) throw new Error('这个版本已经在下载。');
+  if (manualEngineJob?.tag === tag) throw new Error('这个版本正在从本地导入。');
+  const item = source || task?.asset || releaseList.find(release => release.tag === tag && release.sha256)
+    || await catalog.getRelease(request, tag);
+  if (manualEngineJob?.tag === tag) throw new Error('这个版本正在从本地导入。');
+  const archive = join(downloadsDir, item.name);
+  return startTransfer({
+    id, label: item.name, kind: 'release', tag, destination: archive,
+    asset: { ...catalog.releaseAssetLocation(tag), url: item.url, size: item.size, sha256: item.sha256 },
+    async action(signal, progress) {
+      const destination = join(versionsDir, tag);
+      if (!await engine.executableIn(destination)) {
+        await download(requestAsset, item, archive, { signal, progress });
+        const size = (await stat(archive)).size;
+        progress('installing', size, size);
+        await engine.extractRelease(archive, destination, signal, log);
+      }
+      delete settings.engineRoots[tag];
+      documentedByRelease.delete(tag);
+      await recordEngine(tag, Boolean(source));
+      await rm(archive, { force: true }).catch(() => {});
+    }
+  });
+}
+
+function sha256Value(value) {
+  const sha = String(value ?? '').trim().toLowerCase();
+  if (sha && !/^[0-9a-f]{64}$/.test(sha)) throw new Error('SHA-256 须为 64 位十六进制字符。');
+  return sha;
+}
+
+async function loadEngineLink(input, checksum) {
+  const source = catalog.releaseSource(input);
+  const sha256 = sha256Value(checksum);
+  let tag = source.tag;
+  if (source.latest) {
+    [tag] = (await catalog.getReleases(request)).map(item => item.tag);
+    if (!tag) throw new Error('没有找到当前平台的发行包。');
+  }
+  if (settings.installed.includes(tag)) {
+    await activate(tag);
+    return '已启用 ' + tag;
+  }
+  const official = source.official || !sha256 ? await catalog.getRelease(request, tag) : null;
+  if (source.official && sha256 && sha256 !== official.sha256) throw new Error('填写的 SHA-256 与官方发布值不符。');
+  await installRelease(tag, {
+    ...(official || source), url: source.official ? official.url : source.url, sha256: official?.sha256 || sha256
+  });
+  return '已加入下载任务 · ' + tag;
+}
+
+async function chooseEngineSource(mode) {
+  if (!['folder', 'archive'].includes(mode)) throw new Error('请选择导入方式。');
+  const directory = mode === 'folder';
+  const selection = await dialog.showOpenDialog(window, {
+    properties: [directory ? 'openDirectory' : 'openFile'],
+    ...(directory ? {} : { filters: [{ name: 'Basalt 发行包', extensions: ['zip', 'gz'] }] })
+  });
+  if (selection.canceled) return null;
+  const path = selection.filePaths[0];
+  const name = basename(path);
+  const tag = directory ? /(?:^|-)v?\d+\.\d+\.\d+(?=-|$)/.exec(name)?.[0].replace(/^-/, '') :
+    catalog.archiveLocation(name)?.tag;
+  return { path, tag: tag || '' };
+}
+
+async function importEngineSource({ mode, path, tag, checksum }) {
+  if (closing || manualEngineJob) throw new Error('有一个本地导入任务正在处理。');
+  if (!catalog.releaseAssetLocation(tag)) throw new Error('请填写有效的引擎版本，例如 v0.7.0。');
+  if (settings.installed.includes(tag)) {
+    await activate(tag);
+    return '已启用 ' + tag;
+  }
+  if (transfers.get('release:' + tag)?.promise) throw new Error('这个版本已经在下载。');
+  if (typeof path !== 'string' || !isAbsolute(path)) throw new Error('请先选择本地发行包或目录。');
+  const controller = new AbortController();
+  const promise = (async () => {
+    const source = await realpath(path);
+    if (mode === 'folder') {
+      if (!await engine.executableIn(source)) throw new Error('所选目录缺少 bin/basalt 或 requirements.txt。');
+      controller.signal.throwIfAborted();
+      settings.engineRoots[tag] = source;
+    } else if (mode === 'archive') {
+      const sha256 = sha256Value(checksum);
+      const known = catalog.archiveLocation(basename(source));
+      if (known && catalog.compareVersions(known.tag, tag) !== 0) throw new Error('所选文件名中的版本与填写的版本不同。');
+      if (!await verify(source, sha256, controller.signal)) throw new Error('SHA-256 校验失败。');
+      await engine.extractRelease(source, join(versionsDir, tag), controller.signal, log);
+      delete settings.engineRoots[tag];
+    } else throw new Error('请选择导入方式。');
+    documentedByRelease.delete(tag);
+    await recordEngine(tag, true);
+    return '已加载 ' + tag;
+  })();
+  manualEngineJob = { tag, controller, promise };
+  try { return await promise; }
+  finally { manualEngineJob = null; }
+}
+
+function checkReleases(manual = false) {
+  if (checking) return checking;
+  updateStatus = { ...updateStatus, checking: true, error: '' };
+  publish();
+  checking = (async () => {
+    try {
+      releaseList = await catalog.getReleases(request);
+      updateStatus.checked = Date.now();
+      if (!manual && !closing && settings.autoInstall && releaseList[0] &&
+          catalog.compareVersions(releaseList[0].tag, settings.activeTag) > 0 && !runtime) {
+        await installRelease(releaseList[0].tag);
+      }
+    } catch (error) {
+      updateStatus.error = error.message + (error.cause?.code ? ' (' + error.cause.code + ')' : '');
+    } finally {
+      checking = null;
+      updateStatus.checking = false;
+      publish();
+    }
+  })();
+  return checking;
+}
+
+async function refreshHardware() {
+  const gpu = engine.run('nvidia-smi', [
+    '--query-gpu=name,compute_cap,memory.total,driver_version', '--format=csv,noheader,nounits'
+  ], { timeout: 5000 }).then(stdout => stdout.trim().split(/\r?\n/).filter(Boolean).map(line => {
+    const [name, capability, memory, driver] = line.split(',').map(item => item.trim());
+    return { name, capability, memory: Number(memory), driver };
+  })).catch(() => []);
+  const python = engine.findPython(settings.pythonPath).then(() => true, () => false);
+  [hardware.gpus, hardware.python] = await Promise.all([gpu, python]);
+  publish();
+}
+
+async function refreshServiceMetrics() {
+  const current = runtime;
+  if (!current || current.readingVram || !service.reachable || !['loading', 'running'].includes(service.phase)) return;
+  current.readingVram = true;
+  try {
+    const metrics = await engine.readServiceMetrics(current).catch(() => ({ vram: null, contextLimit: null }));
+    if (current === runtime && service.phase !== 'stopping' &&
+        (metrics.contextLimit !== service.contextLimit || JSON.stringify(metrics.vram) !== JSON.stringify(service.vram))) setService(metrics);
+  } finally { current.readingVram = false; }
+}
+
+function setService(patch) {
+  if (Object.entries(patch).every(([key, value]) => service[key] === value)) return;
+  Object.assign(service, patch);
+  publish();
+}
+
+function servicePageUrl() {
+  return runtime && service.reachable && service.phase !== 'stopping' ? runtime.url : '';
+}
+
+async function requestServiceApi(id, input) {
+  const route = routes.get(id);
+  if (!route) throw new Error('未知的服务接口。');
+  const url = servicePageUrl();
+  if (!url) throw new Error('请先在工作台启动 Basalt，等待服务就绪。');
+  if (apiRequests.has(id)) throw new Error('此接口已有请求在运行。');
+  const current = runtime;
+  const request = apiRequest(url, route, input, current.alias || current.configuredAlias || service.modelName, current.apiHeaders);
+  const controller = new AbortController();
+  const timeout = AbortSignal.timeout(route.continuous ? 30000 : 900000);
+  const signal = AbortSignal.any([timeout, controller.signal, current.controller.signal]);
+  apiRequests.set(id, controller);
+  try {
+    return await readApiResponse(request, signal,
+      event => send('desktop:api-event', { id, ...event }));
+  } catch (error) {
+    if (controller.signal.aborted || current.controller.signal.aborted) return { cancelled: true };
+    if (timeout.aborted) return { timedOut: true };
+    throw error;
+  } finally {
+    apiRequests.delete(id);
+  }
+}
+
+async function fileKey(path) {
+  const handle = await open(path, 'r');
+  try {
+    const buffer = Buffer.alloc(8192);
+    const { bytesRead } = await handle.read(buffer);
+    const text = buffer.toString('utf8', 0, bytesRead);
+    const line = text.split(/\r?\n/, 1)[0].trim();
+    if (bytesRead === buffer.length && !text.includes('\n')) throw new Error('api-key-file 的第一行过长。');
+    return validateKey(line);
+  } finally { await handle.close(); }
+}
+
+async function discoverReasoning(current, model) {
+  current.reasoningRequested = true;
+  const profile = await inspectReasoning(current, model).catch(() => ({ family: '', levels: [], note: '' }));
+  if (runtime !== current || current.controller.signal.aborted) return;
+  current.reasoning = profile;
+  setService({ reasoning: profile });
+}
+
+function prepareLaunch() {
+  if (!settings.activeTag) throw new Error('请先安装一个 Basalt 版本。');
+  const { profile, selectedModel } = settings;
+  if (!selectedModel && !profile.server['mock-engine']) throw new Error('请先添加并选择一个模型。');
+  const ids = [...new Set([selectedModel, ...profile.extraModels].filter(Boolean))];
+  const models = profile.server['mock-engine'] ? [] : ids.map(getModel);
+  const missing = models.find(model => model.missing);
+  if (missing) throw new Error('模型文件不存在：' + missing.name);
+  const tag = settings.activeTag;
+  const root = engineRoot(tag);
+  const undocumented = launch.undocumentedFields(profile, models, documentedByRelease.get(tag));
+  if (profile.server['model-cache-mib'] > 0 && (process.platform !== 'linux' || models.length < 2)) {
+    throw new Error('model-cache-mib 需要 Linux 和两个或更多模型。');
+  }
+  const config = launch.compileConfig(profile, models);
+  const listening = launch.listenSettings(profile);
+  const keyPath = profile.cli['api-key-file'] ? resolve(dataDir, profile.cli['api-key-file']) : '';
+  const key = serviceKey.key;
+  if (keyPath && key) throw new Error('api-key 和 api-key-file 只能设置其中一项。');
+  if (serviceKey.error && !keyPath) throw new Error('无法读取已保存的 api-key。请在启动配置中重新设置或清除。');
+  if (!listening.loopback && !keyPath && !key) throw new Error('对外监听需要设置 api-key 或 api-key-file。');
+  const pythonPath = profile.cli.python ? resolve(dataDir, profile.cli.python) : '';
+  return { tag, root, models, config, undocumented, listening, keyPath, key,
+    pythonPath, basePython: settings.pythonPath, resetTotals: profile.cli['totals-reset'] };
+}
+
+function startService(plan) {
+  if (runtime) throw new Error('Basalt 服务已经启动或正在启动。');
+  const { tag, root, models, config, undocumented, listening, keyPath, key, pythonPath, basePython, resetTotals } = plan;
+  const model = models[0];
+  const controller = new AbortController();
+  const reasoning = model ? documentedReasoning(model.name, model.source) : null;
+  const current = {
+    configuredAlias: config.models[0]?.alias, lazy: config.server.lazy, controller, reasoning,
+    contextSize: Math.min(config.engine['max-context'] || 8192,
+      ...config.models.map(item => item['max-context'] || Infinity)),
+    maxPayloadMiB: config.server['max-payload-mib'],
+    url: listening.url, modelIds: models.map(item => item.id)
+  };
+  runtime = current;
+  logs = '';
+  send('desktop:log-reset');
+  service = {
+    phase: 'preparing', detail: '', url: current.url, tag, modelId: model?.id || '',
+    modelIds: current.modelIds, modelName: model?.name || '模拟服务',
+    load: null, reachable: false, loadedModel: '', reasoning
+  };
+  publish();
+  current.done = (async () => {
+    const { signal } = controller;
+    try {
+      const executable = await engine.executableIn(root);
+      if (!executable) throw new Error('引擎文件缺失，请重新安装该版本。');
+      for (const item of models) {
+        if (await engine.isFile(item.path)) continue;
+        item.missing = true;
+        await save();
+        throw new Error('模型文件不存在：' + item.name);
+      }
+      await engine.checkPort(listening.host, listening.port);
+      if (pythonPath) await engine.findPython(pythonPath, signal);
+      else await engine.preparePython(root, basePython, signal, log);
+      const env = await engine.engineEnvironment();
+      signal.throwIfAborted();
+      const args = ['serve', '--config', configFile];
+      if (pythonPath) args.push('--python', pythonPath);
+      if (resetTotals) args.push('--totals-reset');
+      if (keyPath || key) {
+        const apiKey = keyPath ? await fileKey(keyPath) : key;
+        current.apiHeaders = { 'x-api-key': apiKey };
+        if (!keyPath) await writeFile(liveKeyFile, apiKey + '\n', { mode: 0o600 });
+        args.push('--api-key-file', keyPath || liveKeyFile);
+      }
+      await writeData(configFile, JSON.stringify(config, null, 2));
+      signal.throwIfAborted();
+      log('启动 ' + service.tag + ' · ' + service.modelName + '\n');
+      if (undocumented.length) log('当前发行文档未列出这些参数。由引擎验证：' + undocumented.join('、') + '\n');
+      setService({ phase: 'loading' });
+      const processDone = engine.run(executable, args, {
+        cwd: root, signal, log, env, capture: 12000
+      });
+      void engine.watchEngine(current, patch => {
+        if (runtime !== current) return;
+        setService(patch);
+        if (patch.phase === 'running' && !current.reasoningRequested) void discoverReasoning(current, model || {});
+      });
+      await processDone;
+      if (!signal.aborted) throw new Error('Basalt 服务已退出，请查看运行日志。');
+    } catch (error) {
+      if (!signal.aborted) setService({ phase: 'error', detail: error.message });
+    } finally {
+      controller.abort();
+      if (key) await rm(liveKeyFile, { force: true }).catch(() => {});
+      runtime = null;
+      serviceView?.close();
+      activeTest?.abort();
+      if (service.phase !== 'error') setService({ phase: 'stopped', detail: '', url: '', load: null, reachable: false, reasoning: null });
+      else {
+        service.reachable = false;
+        publish();
+      }
+    }
+  })();
+}
+
+async function stopService() {
+  if (!runtime) return;
+  const current = runtime;
+  setService({ phase: 'stopping', detail: '' });
+  serviceView?.close();
+  current.controller.abort();
+  activeTest?.abort();
+  await current.done;
+}
+
+async function restartService() {
+  if (restarting || service.phase === 'stopping') throw new Error('请等待当前服务操作完成。');
+  restarting = true;
+  publish();
+  try {
+    const plan = prepareLaunch();
+    await stopService();
+    if (!closing) startService(plan);
+  } finally {
+    restarting = false;
+    publish();
+  }
+}
+
+function downloadModel(id) {
+  const task = transfers.get(id);
+  const file = task?.asset || remoteFiles.get(id);
+  if (!file) throw new Error('请打开原来的 Hugging Face 仓库并选择同一模型文件。');
+  const name = file.path.split('/').at(-1);
+  const path = task?.destination || join(settings.modelDir, modelFilename(id, file.path));
+  const token = getHfToken();
+  return startTransfer({
+    id, label: name, kind: 'model', asset: file, destination: path,
+    async action(signal, progress) {
+      await download(requestAsset, file, path, { signal, progress, headers: catalog.hfHeaders(token) });
+      await storeModel({ id, name, path, size: (await stat(path)).size, source: file.repo, managed: true, missing: false });
+    }
+  });
+}
+
+async function listModelFiles(repo) {
+  const files = await catalog.getModelFiles(request, repo, getHfToken());
+  let recovered = false;
+  const listing = files.map(file => {
+    const id = modelKey(file);
+    remoteFiles.set(id, file);
+    const task = transfers.get(id);
+    if (task?.kind === 'model' && !task.asset) {
+      task.asset = file;
+      task.total = file.size;
+      task.label = file.path.split('/').at(-1);
+      recovered = true;
+    }
+    return { id, path: file.path, size: file.size, sha256: file.sha256 };
+  });
+  if (recovered) {
+    await saveDownloads().catch(() => {});
+    publish();
+  }
+  return listing;
+}
+
+async function importModels() {
+  const result = await dialog.showOpenDialog(window, {
+    properties: ['openFile', 'multiSelections'], filters: [{ name: 'Basalt 模型', extensions: ['basalt'] }]
+  });
+  for (const selected of result.filePaths) {
+    const path = await realpath(selected);
+    if (extname(selected).toLowerCase() !== '.basalt' || !await engine.isFile(path)) continue;
+    const name = basename(selected);
+    const id = createHash('sha256').update(path).digest('hex').slice(0, 24);
+    await storeModel({ id, name, path, size: (await stat(path)).size, managed: false, missing: false });
+  }
+}
+
+async function importLaunchConfig() {
+  const result = await dialog.showOpenDialog(window, {
+    properties: ['openFile'], filters: [{ name: 'Basalt JSON 配置', extensions: ['json'] }]
+  });
+  if (result.canceled) return;
+  const path = result.filePaths[0];
+  let config;
+  try { config = JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, '')); }
+  catch { throw new Error('无法读取 Basalt JSON 配置。'); }
+  if (config?.version !== 2 || !Array.isArray(config.models) ||
+      ['engine', 'server'].some(key => config[key] != null && (typeof config[key] !== 'object' || Array.isArray(config[key])))) {
+    throw new Error('请选择包含 models 数组的 Basalt v2 配置。');
+  }
+  const library = [...settings.models];
+  const draft = launch.blankProfile();
+  const ids = [];
+  for (const entry of config.models) {
+    if (typeof entry?.model !== 'string' || extname(entry.model).toLowerCase() !== '.basalt') {
+      throw new Error('配置中的模型路径必须指向 .basalt 文件。');
+    }
+    const { model, ...options } = entry;
+    const modelPath = resolve(dirname(path), model);
+    const existing = library.find(item => samePath(item.path, modelPath));
+    const id = existing?.id || createHash('sha256').update(modelPath).digest('hex').slice(0, 24);
+    if (ids.includes(id)) throw new Error('同一个模型文件在导入配置中重复。');
+    if (!existing) {
+      const info = await stat(modelPath).catch(() => null);
+      library.push({ id, name: basename(modelPath), path: modelPath, size: info?.size ?? 0,
+        managed: false, missing: !info?.isFile() });
+    }
+    ids.push(id);
+    draft.models[id] = options;
+  }
+  draft.cli = { ...settings.profile.cli, config: path };
+  draft.server = config.server || {};
+  draft.engine = config.engine || {};
+  draft.extraModels = ids.slice(1);
+  const profile = launch.normalizeProfile(draft, library.map(model => model.id));
+  settings.models = [...settings.models, ...library.filter(model => !settings.models.some(item =>
+    item.id === model.id || samePath(item.path, model.path)))];
+  Object.assign(settings, { selectedModel: ids[0] || '', profile });
+  await save();
+  publish();
+  return true;
+}
+
+async function removeModel(id) {
+  const model = getModel(id);
+  if (runtime?.modelIds.includes(id)) throw new Error('请先停止正在使用该模型的 Basalt 服务。');
+  const options = ['取消', '从模型库移除'];
+  if (model.managed && await engine.isFile(model.path)) options.push('移到回收站');
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'warning', buttons: options, defaultId: 0, cancelId: 0,
+    message: '移除 ' + model.name + '？',
+    detail: model.managed ? '从模型库移除会保留磁盘文件。' : '磁盘上的原始文件会保留。'
+  });
+  if (!response) return;
+  if (runtime?.modelIds.includes(id)) throw new Error('请先停止正在使用该模型的 Basalt 服务。');
+  if (response === 2) await shell.trashItem(model.path);
+  settings.models = settings.models.filter(model => model.id !== id);
+  delete settings.profile.models[id];
+  settings.profile.extraModels = settings.profile.extraModels.filter(modelId => modelId !== id);
+  if (settings.selectedModel === id) settings.selectedModel = '';
+  await save();
+  publish();
+}
+
+async function openFolder(path) {
+  await mkdir(path, { recursive: true });
+  const error = await shell.openPath(path);
+  if (error) throw new Error(error);
+}
+
+function toolApproval(tool, signal) {
+  signal.throwIfAborted();
+  return new Promise(resolve => {
+    const id = randomUUID();
+    function finish(approved) {
+      if (pendingTool?.id !== id) return;
+      signal.removeEventListener('abort', cancel);
+      pendingTool = null;
+      send('desktop:test-approval', null);
+      resolve(approved);
+    }
+    function cancel() { finish(false); }
+    pendingTool = { id, finish, allowlistKey: tool.allowlistKey, saving: false };
+    signal.addEventListener('abort', cancel, { once: true });
+    send('desktop:test-approval', { id, ...tool });
+  });
+}
+
+async function answerToolApproval({ id, approved, addToAllowlist }) {
+  const request = pendingTool;
+  if (!request || request.id !== id || request.saving) return;
+  if (approved !== true || addToAllowlist !== true || !request.allowlistKey) {
+    request.finish(approved === true);
+    return;
+  }
+  request.saving = true;
+  try {
+    await updateHarnessSettings(previous => ({ ...previous, autoAllowlist: [...previous.autoAllowlist, request.allowlistKey] }));
+    request.finish(true);
+  } finally { request.saving = false; }
+}
+
+async function editTestSession(action, value) {
+  if (activeTest) throw new Error('请先等待当前测试完成。');
+  if (action === 'workspace' || action === 'skill') {
+    if (value === 'clear') return testSessions.update(action, '');
+    const isWorkspace = action === 'workspace';
+    const selection = await dialog.showOpenDialog(window, isWorkspace ? { properties: ['openDirectory'] }
+      : { properties: ['openFile'], filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] });
+    if (selection.canceled) return testSessions.snapshot();
+    value = await realpath(selection.filePaths[0]);
+    if (activeTest) throw new Error('请先等待当前测试完成。');
+  }
+  return testSessions.update(action, value);
+}
+
+async function testModel(input, filePaths = [], regenerate = false) {
+  await testSessions.settle();
+  if (!runtime || !service.reachable || !['running', 'loading'].includes(service.phase)) throw new Error('请等待 Basalt 服务就绪。');
+  if (activeTest) throw new Error('已有测试正在运行。');
+  const session = testSessions.selected();
+  if (!session || session.id !== input?.session) throw new Error('请重新选择测试会话。');
+  const index = regenerate ? session.turns.findIndex(turn => turn.id === input.turn && !turn.userDeleted) : -1;
+  if (regenerate && index < 0) throw new Error('原提示词已删除，无法重新生成。');
+  const original = regenerate ? session.turns[index] : input;
+  const prompt = String(original.prompt ?? '').trim();
+  let effort = String(original.effort ?? '');
+  const customEffort = String(original.customEffort ?? '');
+  const current = runtime;
+  if (regenerate) {
+    filePaths = original.filePaths ?? [];
+    if (filePaths.length !== (original.files?.length ?? 0)) throw new Error('该消息的原附件路径不可用。请重新添加附件并发送提示词。');
+    if (!current.reasoning?.levels.some(level => level.value === effort)) effort = '';
+  }
+  if (!Array.isArray(filePaths)) throw new Error('附件列表无效。');
+  if (prompt.length > 65000) throw new Error('提示词最多 65,000 个字符。');
+  if (!prompt && !filePaths.length) throw new Error('请填写提示词或添加附件。');
+  const context = { ...session, turns: regenerate ? session.turns.slice(0, index) : [...session.turns] };
+  if (context.summarized > context.turns.length) { context.summary = ''; context.summarized = 0; }
+  const controller = new AbortController();
+  activeTest = controller;
+  const text = { content: '', reasoning: '', ttft: null };
+  let timer;
+  const flush = () => {
+    clearTimeout(timer);
+    timer = null;
+    if (text.content || text.reasoning) send('desktop:test-delta', { ...text });
+    text.content = text.reasoning = '';
+  };
+  try {
+    const signal = AbortSignal.any([controller.signal, current.controller.signal, AbortSignal.timeout(900000)]);
+    const contextLimit = service.contextLimit || null;
+    const testRuntime = { ...current, contextSize: contextLimit ?? current.contextSize,
+      apiHeaders: { ...current.apiHeaders, 'x-session-id': session.id } };
+    const options = sessionHarnessSettings(settings.harness, session.options);
+    const result = await runHarness(testRuntime, { prompt, effort, customEffort, filePaths }, options, context, {
+      stream: engine.streamTest, run: engine.run, request, signal, approve: toolApproval, locale: settings.locale,
+      notify: event => send('desktop:test-tool', event), getAllowlist: () => settings.harness.autoAllowlist, emit: delta => {
+        text.content += delta.content;
+        text.reasoning += delta.reasoning;
+        text.ttft ??= delta.ttft;
+        timer ??= setTimeout(flush, 45);
+      }
+    });
+    const { toolCalls, ...turn } = result;
+    const title = session.title || prompt.replace(/\s+/g, ' ').slice(0, 44) || basename(filePaths[0]);
+    const completed = { ...turn, id: regenerate ? original.id : randomUUID(), prompt, effort, customEffort, contextLimit,
+      filePaths, files: filePaths.map(path => basename(path)), model: current.loadedAlias || current.alias };
+    const next = { ...context, title };
+    if (regenerate) {
+      next.turns = [...session.turns];
+      next.turns[index] = completed;
+      next.summary = '';
+      next.summarized = 0;
+    } else next.turns.push(completed);
+    if (next.turns.length > 80) { next.turns.shift(); next.summarized = Math.max(0, next.summarized - 1); }
+    return { ...turn, session: await testSessions.replace(next) };
+  } catch (error) {
+    if (controller.signal.aborted || current.controller.signal.aborted) return { cancelled: true };
+    if (error.name === 'TimeoutError') throw new Error('模型测试超时。');
+    throw error;
+  } finally {
+    flush();
+    activeTest = null;
+  }
+}
+
+async function saveLaunchProfile({ profile, selectedModel }) {
+  const ids = settings.models.map(model => model.id);
+  if (selectedModel && !ids.includes(selectedModel)) throw new Error('所选模型已从模型库移除。');
+  const next = launch.normalizeProfile(profile, ids);
+  next.extraModels = next.extraModels.filter(modelId => modelId !== selectedModel);
+  Object.assign(settings, { profile: next, selectedModel: selectedModel || '' });
+  await save();
+  publish();
+}
+
+function bindHandlers() {
+  const actions = {
+    snapshot: () => ({ ...snapshot(), logs }),
+    'desktop-update:info': updater.info,
+    'desktop-update:inspect': updater.inspect,
+    'desktop-update:choose': async () => {
+      const chosen = await dialog.showOpenDialog(window, {
+        properties: ['openFile'], filters: [{ name: 'Basalt Launcher ZIP', extensions: ['zip'] }]
+      });
+      if (!chosen.canceled) return updater.inspect(chosen.filePaths[0]);
+    },
+    'desktop-update:cancel': updater.cancel,
+    'desktop-update:apply': updater.apply,
+    'clipboard:write': value => clipboard.writeText(String(value ?? '').slice(0, 500000)),
+    'release:check': () => checkReleases(true),
+    'release:install': tag => installRelease(tag),
+    'release:activate': tag => activate(tag),
+    'release:page': () => shell.openExternal('https://github.com/jesdga95/basalt/releases'),
+    'release:folder': () => openFolder(versionsDir),
+    'release:link': loadEngineLink,
+    'release:choose': chooseEngineSource,
+    'release:import': importEngineSource,
+    'model:import': importModels,
+    'model:select': async id => {
+      const model = getModel(id);
+      if (model.missing) throw new Error('模型文件已丢失。');
+      settings.selectedModel = id;
+      await save();
+      publish();
+    },
+    'model:remove': removeModel,
+    'model:folder': id => id ? shell.showItemInFolder(getModel(id).path) : openFolder(settings.modelDir),
+    'market:search': term => catalog.searchModels(request, String(term ?? '').slice(0, 150), getHfToken()),
+    'market:files': listModelFiles,
+    'market:download': downloadModel,
+    'market:token': setHfToken,
+    'transfer:pause': id => transfers.get(id)?.controller?.abort(),
+    'transfer:clear': async () => {
+      for (const [id, entry] of transfers) {
+        if (!entry.controller && ['done', 'error'].includes(entry.phase)) transfers.delete(id);
+      }
+      await saveDownloads();
+      publish();
+    },
+    'profile:catalog': () => profileGroups,
+    'profile:import': importLaunchConfig,
+    'profile:api-key': setApiKey,
+    'profile:save': saveLaunchProfile,
+    'docs:catalog': tag => [...selectedDocumentation(tag).keys()].sort((a, b) => a.localeCompare(b, 'en')),
+    'docs:page': (tag, path) => renderDocument(documentPage(tag, path), path),
+    'docs:search': (tag, input) => searchDocuments([...selectedDocumentation(tag)], input),
+    'docs:assist': assistWithDocument,
+    'docs:cancel': () => activeDocTask?.abort(),
+    'docs:open-link': url => {
+      const external = new URL(url);
+      if (!['http:', 'https:'].includes(external.protocol) || external.username || external.password) throw new Error('无效的文档链接。');
+      return shell.openExternal(external.href);
+    },
+    'settings:save': async options => {
+      settings.autoCheck = Boolean(options.autoCheck);
+      settings.autoInstall = Boolean(options.autoInstall);
+      await save();
+      publish();
+      if (settings.autoCheck || settings.autoInstall) void checkReleases();
+    },
+    'settings:proxy': async options => {
+      const next = proxySettings(options);
+      await remoteSession.setProxy(proxyConfig(next));
+      settings.proxy = next;
+      await save();
+      publish();
+    },
+    'settings:locale': async locale => {
+      if (!uiLocales.includes(locale)) throw new Error('不支持此界面语言。');
+      settings.locale = locale;
+      await save();
+      publish();
+    },
+    'settings:harness': options => updateHarnessSettings(previous => ({ ...previous, ...options })),
+    'settings:directory': async () => {
+      const selection = await dialog.showOpenDialog(window, { properties: ['openDirectory', 'createDirectory'] });
+      if (!selection.canceled) {
+        settings.modelDir = selection.filePaths[0];
+        await save();
+        publish();
+      }
+    },
+    'settings:python': async clear => {
+      if (clear) settings.pythonPath = '';
+      else {
+        const selection = await dialog.showOpenDialog(window, { properties: ['openFile'] });
+        if (selection.canceled) return;
+        await engine.findPython(selection.filePaths[0]);
+        settings.pythonPath = selection.filePaths[0];
+      }
+      await save();
+      publish();
+      void refreshHardware();
+    },
+    'settings:diagnose': refreshHardware,
+    'settings:platforms': () => shell.openExternal('https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives'),
+    'settings:config-docs': () => shell.openExternal('https://github.com/jesdga95/basalt/blob/main/docs/configuration/index.md'),
+    'settings:api-docs': () => shell.openExternal('https://github.com/jesdga95/basalt/blob/main/docs/running.md'),
+    'settings:data': () => openFolder(dataDir),
+    'service:start': () => {
+      if (restarting) throw new Error('请等待服务重启完成。');
+      startService(prepareLaunch());
+    },
+    'service:stop': () => {
+      if (!restarting) return stopService();
+    },
+    'service:restart': restartService,
+    'service:page-bounds': bounds => serviceView?.place(servicePageUrl(), bounds, runtime?.apiHeaders),
+    'service:page-reload': () => { if (servicePageUrl()) serviceView?.reload(); },
+    'service:open-browser': () => {
+      const url = servicePageUrl();
+      if (url) return shell.openExternal(url);
+    },
+    'api:catalog': () => apiCatalog,
+    'api:request': requestServiceApi,
+    'api:cancel': id => apiRequests.get(id)?.abort(),
+    'test:session': editTestSession,
+    'test:sessions': testSessions.snapshot,
+    'test:approval': answerToolApproval,
+    'test:regenerate': input => testModel(input, [], true),
+    'test:run': testModel,
+    'test:cancel': () => activeTest?.abort()
+  };
+  for (const [name, handler] of Object.entries(actions)) {
+    ipcMain.handle(name, (event, ...args) => {
+      if (event.sender !== window?.webContents || event.senderFrame?.url !== pageUrl) throw new Error('无效的请求来源。');
+      return handler(...args);
+    });
+  }
+}
+
+function createWindow(isolatedServiceSession) {
+  window = new BrowserWindow({
+    title: 'Basalt Launcher', width: 1280, height: 860, minWidth: 780, minHeight: 620,
+    backgroundColor: '#11151c', autoHideMenuBar: true, show: false,
+    webPreferences: {
+      preload: join(__dirname, 'preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false
+    }
+  });
+  serviceView = createServiceView(window, isolatedServiceSession, status => send('desktop:service-page-status', status));
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.once('ready-to-show', () => {
+    window.show();
+    void updater.acknowledge().catch(error => log('更新确认失败：' + error.message + '\n'));
+  });
+  window.once('closed', () => {
+    serviceView.close();
+    serviceView = null;
+    window = null;
+  });
+  void window.loadFile(page);
+}
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (window?.isMinimized()) window.restore(); window?.focus(); });
+  app.whenReady().then(async () => {
+    session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    await load();
+    await testSessions.load();
+    remoteSession = session.fromPartition('basalt-downloads', { cache: false });
+    await remoteSession.setProxy(proxyConfig(settings.proxy));
+    await Promise.all([restoreDownloads(), restoreToken(), restoreApiKey()]);
+    bindHandlers();
+    createWindow(await serviceSession());
+    void refreshHardware();
+    setInterval(() => void refreshServiceMetrics(), 5000).unref();
+    if (settings.autoCheck || settings.autoInstall) void checkReleases();
+    setInterval(() => { if (settings.autoCheck || settings.autoInstall) void checkReleases(); }, 60 * 60 * 1000).unref();
+  }).catch(error => {
+    dialog.showErrorBox('Basalt Launcher', error.message);
+    app.quit();
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('before-quit', event => {
+    if (closing) return;
+    event.preventDefault();
+    closing = true;
+    const jobs = [...transfers.values()].map(transfer => {
+      transfer.controller?.abort();
+      return transfer.promise;
+    });
+    manualEngineJob?.controller.abort();
+    void Promise.allSettled([stopService(), ...jobs, manualEngineJob?.promise, credentialWrites, writes, updater.cancel()]).finally(() => app.quit());
+  });
+}
