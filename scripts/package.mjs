@@ -23,7 +23,13 @@ try {
     dir: project, name: 'BasaltDesktop', out: work, asar: true, overwrite: !windows,
     electronVersion: pkg.devDependencies.electron,
     download: { cacheRoot: join(project, '.electron-cache'), checksums },
-    ignore: path => path !== '' && path !== '/' && (!appFiles.test(path) || unusedIcons.test(path))
+    ignore: path => path !== '' && path !== '/' && (!appFiles.test(path) || unusedIcons.test(path)),
+    afterPrune: [async ({ buildPath }) => {
+      // Existing installations verify this package name when accepting an update.
+      const metadataPath = join(buildPath, 'package.json');
+      const metadata = JSON.parse(await readFile(metadataPath, 'utf8'));
+      await writeFile(metadataPath, JSON.stringify({ ...metadata, name: format.product }, null, 2) + '\n');
+    }]
   });
   if (windows) {
     const system = process.env.SystemRoot || 'C:\\Windows';
