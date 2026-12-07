@@ -27,6 +27,8 @@ const { allowlistChoices } = require('./harness-permissions.cjs');
 const page = join(__dirname, 'ui', 'index.html');
 const pageUrl = pathToFileURL(page).href;
 const iconPath = join(__dirname, 'ui', 'assets', process.platform === 'win32' ? 'basalt-launcher.ico' : 'basalt-mark.png');
+const supportsStartAtLogin = process.platform === 'win32' && app.isPackaged;
+const loginItemName = 'Basalt Launcher';
 const defaultRepository = launcherRepository(require('../package.json').repository.url);
 const dataOverride = process.env.BASALT_LAUNCHER_DATA || process.env.BASALT_DESKTOP_DATA;
 if (dataOverride) {
@@ -53,8 +55,9 @@ let settings = {
   activeTag: '', installed: [], models: [], selectedModel: '', profile: launch.blankProfile(), serviceKeyId: defaultKeyId,
   modelDir: join(homedir(), 'Basalt Models'), pythonPath: '',
   autoCheck: true, autoInstall: false, proxy: proxySettings(), engineRoots: {}, locale: 'zh-CN', harness: harnessSettings(),
-  launcherRepository: defaultRepository, closeMode: 'ask'
+  launcherRepository: defaultRepository, closeMode: 'ask', autoStartService: false
 };
+let startAtLogin = false;
 let writes = Promise.resolve();
 let harnessWrites = Promise.resolve();
 let window;
@@ -129,6 +132,7 @@ function snapshot() {
   const documentation = documentedByRelease.get(settings.activeTag);
   return {
     version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
+    startup: { supportsStartAtLogin, startAtLogin },
     service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
     launchConfig: { file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
       documentation: documentation && { status: documentation.status, matches: documentation.matches, where: documentation.where } },
@@ -169,6 +173,33 @@ function writeData(path, content) {
 
 function save() {
   return writeData(stateFile, JSON.stringify(settings, null, 2));
+}
+
+function readStartAtLogin() {
+  if (!supportsStartAtLogin) return false;
+  return app.getLoginItemSettings({ path: process.execPath }).launchItems.some(item =>
+    item.scope === 'user' && item.name.toLowerCase() === loginItemName.toLowerCase() && item.enabled);
+}
+
+async function saveStartup(options) {
+  const openAtLogin = options.startAtLogin === true;
+  if (openAtLogin && !supportsStartAtLogin) throw new Error('开机自动启动仅在 Windows 便携版可用。');
+  const previousAutoStart = settings.autoStartService;
+  try {
+    startAtLogin = readStartAtLogin();
+    if (openAtLogin !== startAtLogin) {
+      app.setLoginItemSettings({ name: loginItemName, path: process.execPath, openAtLogin });
+      startAtLogin = readStartAtLogin();
+      if (startAtLogin !== openAtLogin) throw new Error('无法更新 Windows 启动项。');
+    }
+    settings.autoStartService = options.autoStartService === true;
+    await save();
+  } catch (error) {
+    settings.autoStartService = previousAutoStart;
+    throw error;
+  } finally {
+    publish();
+  }
 }
 
 function updateHarnessSettings(edit) {
@@ -423,6 +454,7 @@ async function load() {
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 
   settings.harness = harnessSettings(settings.harness);
+  settings.autoStartService = settings.autoStartService === true;
   if (!uiLocales.includes(settings.locale)) settings.locale = 'zh-CN';
   settings.closeMode = closeMode(settings.closeMode);
   try { settings.launcherRepository = launcherRepository(settings.launcherRepository); }
@@ -813,6 +845,22 @@ function prepareLaunch() {
   const pythonPath = profile.cli.python ? resolve(dataDir, profile.cli.python) : '';
   return { tag, root, models, config, undocumented, listening, keyPath, key,
     pythonPath, basePython: settings.pythonPath, resetTotals: profile.cli['totals-reset'] };
+}
+
+function startSavedService() {
+  if (closing) throw new Error('应用即将退出。');
+  if (restarting) throw new Error('请等待服务重启完成。');
+  startService(prepareLaunch());
+}
+
+function autoStartSavedService() {
+  if (!settings.autoStartService || closing || runtime) return;
+  try { startSavedService(); }
+  catch (error) {
+    const detail = '自动启动服务失败 · ' + error.message;
+    log(detail + '\n');
+    setService({ phase: 'error', detail });
+  }
 }
 
 function startService(plan) {
@@ -1266,6 +1314,7 @@ function bindHandlers() {
       await save();
       publish();
     },
+    'settings:startup': saveStartup,
     'settings:proxy': async options => {
       const next = proxySettings(options);
       await remoteSession.setProxy(proxyConfig(next));
@@ -1306,10 +1355,7 @@ function bindHandlers() {
     'settings:config-docs': () => shell.openExternal('https://github.com/jesdga95/basalt/blob/main/docs/configuration/index.md'),
     'settings:api-docs': () => shell.openExternal('https://github.com/jesdga95/basalt/blob/main/docs/running.md'),
     'settings:data': () => openFolder(dataDir),
-    'service:start': () => {
-      if (restarting) throw new Error('请等待服务重启完成。');
-      startService(prepareLaunch());
-    },
+    'service:start': startSavedService,
     'service:stop': () => {
       if (!restarting) return stopService();
     },
@@ -1369,12 +1415,15 @@ else {
   app.whenReady().then(async () => {
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     await load();
+    try { startAtLogin = readStartAtLogin(); }
+    catch (error) { log('读取 Windows 启动项失败 · ' + error.message + '\n'); }
     await testSessions.load();
     remoteSession = session.fromPartition('basalt-downloads', { cache: false });
     await remoteSession.setProxy(proxyConfig(settings.proxy));
     await Promise.all([restoreDownloads(), restoreToken(), restoreApiKey()]);
     bindHandlers();
     createWindow(await serviceSession());
+    autoStartSavedService();
     void refreshHardware();
     setInterval(() => void refreshServiceMetrics(), 5000).unref();
     if (settings.autoCheck || settings.autoInstall) void checkReleases();

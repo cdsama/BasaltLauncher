@@ -1,7 +1,7 @@
 {
   "name": "basalt-launcher",
   "productName": "Basalt Launcher",
-  "version": "0.1.31",
+  "version": "0.1.32",
   "private": true,
   "license": "MIT",
   "description": "Desktop launcher for the Basalt local inference engine",

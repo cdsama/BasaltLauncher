@@ -21,6 +21,8 @@ Launch settings support per-model overrides and show where each value comes from
 
 Click the version number in the lower-left corner to download a GitHub release or select an offline ZIP. Both paths preview the verified version and release notes before installing. The project repository and close-to-tray behavior are configurable in Settings.
 
+Under **Settings → Startup behavior**, you can open the portable launcher at Windows sign-in and start the service with its saved configuration when the launcher opens. Both options default to off.
+
 To migrate from v0.1.24 or earlier, quit the old app and extract the new archive into a fresh directory. The new launcher can use your existing data.
 
 ## Development

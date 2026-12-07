@@ -50,6 +50,8 @@ Basalt Launcher 是 Basalt 本地推理引擎的桌面启动器。它从官方 R
 
 「设置 → 启动器设置」可调整项目仓库地址和关闭窗口行为。最小化到托盘后，服务和下载会继续运行。Fork 可以修改 `package.json` 的 `repository.url` 指定随包提供的默认仓库。
 
+「设置 → 启动行为」可分别启用登录 Windows 后打开启动器，以及打开启动器后使用已保存的配置启动服务。两项默认关闭。
+
 ## 开发与打包
 
 需要 Node.js 22.12+。Windows 打包使用系统 .NET Framework 4.x 的 C# 编译器构建更新组件。运行开发版时，可用 `BASALT_LAUNCHER_DATA` 指定独立的应用数据目录。

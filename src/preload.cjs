@@ -7,7 +7,7 @@ const actions = [
   'market:search', 'market:files', 'market:download', 'market:token', 'transfer:pause', 'transfer:clear',
   'profile:catalog', 'profile:import', 'profile:api-key', 'profile:save',
   'docs:catalog', 'docs:page', 'docs:image', 'docs:search', 'docs:assist', 'docs:cancel', 'docs:open-link',
-  'settings:save', 'settings:launcher', 'settings:proxy', 'settings:directory', 'settings:python', 'settings:diagnose', 'settings:locale', 'settings:harness',
+  'settings:save', 'settings:launcher', 'settings:startup', 'settings:proxy', 'settings:directory', 'settings:python', 'settings:diagnose', 'settings:locale', 'settings:harness',
   'settings:platforms', 'settings:config-docs', 'settings:api-docs', 'settings:data',
   'service:start', 'service:stop', 'service:restart', 'service:page-bounds', 'service:page-reload', 'service:open-browser',
   'api:catalog', 'api:request', 'api:cancel', 'test:cancel', 'test:session', 'test:sessions', 'test:approval', 'test:regenerate',

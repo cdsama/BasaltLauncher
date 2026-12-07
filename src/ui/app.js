@@ -793,6 +793,25 @@ listenForm('launcher-settings', async form => {
   } catch (error) { toast(cleanError(error), true); }
 });
 
+const startupSettingsForm = $('startup-settings');
+function populateStartupSettings({ settings, startup }) {
+  populate(startupSettingsForm, { startAtLogin: startup.startAtLogin, autoStartService: settings.autoStartService });
+  startupSettingsForm.elements.startAtLogin.disabled = !startup.supportsStartAtLogin;
+  $('startup-login-hint').textContent = startup.supportsStartAtLogin
+    ? '登录 Windows 时打开 Basalt Launcher。'
+    : '开机自动启动仅在 Windows 便携版可用。';
+}
+
+listenForm('startup-settings', async form => {
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    await api['settings:startup'](readForm(form));
+    toast('设置已保存');
+  } catch (error) { toast(cleanError(error), true); }
+  finally { submit.disabled = false; }
+});
+
 const harnessSettingsForm = $('harness-settings');
 function populateHarnessSettings(snapshot) {
   const { harness } = snapshot.settings;
@@ -1015,6 +1034,9 @@ if (api) {
     if (state?.settings.closeMode !== snapshot.settings.closeMode || state?.settings.launcherRepository !== snapshot.settings.launcherRepository) {
       populate(launcherSettingsForm, snapshot.settings);
     }
+    if (state?.startup.startAtLogin !== snapshot.startup.startAtLogin || state?.settings.autoStartService !== snapshot.settings.autoStartService) {
+      populateStartupSettings(snapshot);
+    }
     state = snapshot;
     renderGlobal();
     renderView();
@@ -1059,6 +1081,7 @@ if (api) {
     if (snapshot.logs) $('logs').textContent = snapshot.logs;
     populate($('settings-form'), snapshot.settings);
     populate(launcherSettingsForm, snapshot.settings);
+    populateStartupSettings(snapshot);
     populateHarnessSettings(snapshot);
     populate(proxyForm, snapshot.settings.proxy);
     syncProxyForm();

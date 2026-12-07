@@ -381,6 +381,12 @@ Python 路径|Python path|Python のパス
 已复制到剪贴板|Copied to clipboard|クリップボードにコピーしました
 本次更新|Release notes|リリースノート
 启动器设置|Launcher settings|ランチャー設定
+启动行为|Startup behavior|起動時の動作
+开机自动启动|Start at login|ログイン時に起動
+登录 Windows 时打开 Basalt Launcher。|Open Basalt Launcher when you sign in to Windows.|Windows にログインすると Basalt Launcher を開きます。
+开机自动启动仅在 Windows 便携版可用。|Start at login is available in the portable Windows app.|ログイン時の起動は Windows ポータブル版で利用できます。
+打开应用后自动启动服务|Start the service when the app opens|アプリの起動時にサービスを開始
+使用已保存的引擎、模型和启动配置。|Use the saved engine, model, and launch settings.|保存済みのエンジン、モデル、起動設定を使います。
 项目仓库地址|Project repository URL|プロジェクトリポジトリの URL
 用于顶部 GitHub 链接和启动器更新。留空使用项目默认地址。|Used by the GitHub shortcut and launcher updates. Leave blank to use the project default.|GitHub のショートカットとランチャーの更新に使用します。空欄にするとプロジェクトの既定値になります。
 启动器 GitHub 项目|Launcher repository on GitHub|ランチャーの GitHub リポジトリ
