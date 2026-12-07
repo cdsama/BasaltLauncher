@@ -1,13 +1,14 @@
 {
   "name": "basalt-launcher",
   "productName": "Basalt Launcher",
-  "version": "0.1.25",
+  "version": "0.1.31",
   "private": true,
   "license": "MIT",
   "description": "Desktop launcher for the Basalt local inference engine",
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
+    "test": "node --test tests/launcher-releases.test.cjs",
     "check": "node --check src/main.cjs && node --check src/catalog.cjs && node --check src/download.cjs && node --check src/transfer-state.cjs && node --check src/engine.cjs && node --check src/service-view.cjs && node --check src/service-api.cjs && node --check src/network.cjs && node --check src/reasoning.cjs && node --check src/test-request.cjs && node --check src/harness.cjs && node --check src/harness-local.cjs && node --check src/harness-web.cjs && node --check src/harness-tools.cjs && node --check src/harness-permissions.cjs && node --check src/profile-options.cjs && node --check src/launch-profile.cjs && node --check src/documentation.cjs && node --check src/documentation-search.cjs && node --check src/launcher-update.cjs && node --check src/launcher-releases.cjs && node --check src/window-close.cjs && node --check src/update-format.cjs && node --check src/preload.cjs && node --check src/ui/profile.js && node --check src/ui/documentation.js && node --check src/ui/api-body.js && node --check src/ui/api.js && node --check src/ui/launcher-update.js && node --check src/ui/locales.js && node --check src/ui/harness-markdown.js && node --check src/ui/harness.js && node --check src/ui/app.js && node --check scripts/build-launcher.mjs",
     "build": "node scripts/build-launcher.mjs"
   },

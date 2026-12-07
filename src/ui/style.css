@@ -137,7 +137,8 @@ pre { margin: 0; font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wra
 .empty p { max-width: 50ch; }
 .release-summary { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .release-summary h2 + p { margin-top: 5px; font-size: 12px; }
-.release-notes { padding: 8px 16px 12px 62px; color: var(--muted); border-top: 1px dashed var(--line-muted); }
+.release-entry:not(:last-child) { border-bottom: 1px solid var(--line-muted); }
+.release-notes { padding: 8px 16px 12px 62px; color: var(--muted); }
 .release-notes summary, .advanced summary { cursor: pointer; color: var(--muted); }
 .release-notes pre { margin-top: 9px; max-height: 260px; overflow: auto; }
 label { color: var(--text); display: grid; gap: 7px; font-size: 13px; }
@@ -199,6 +200,7 @@ input[type=checkbox], progress { accent-color: #84e1b9; }
 .profile-detail dt { font-size: 10px; color: var(--muted); }
 .profile-detail dd { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
 .profile-current.is-set { color: var(--accent); }
+.profile-value-source { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
 .profile-control input, .profile-control textarea, .profile-control select, .profile-completion { flex: 1; }
 .profile-control .button { min-height: 31px; font-size: 12px; }
 .profile-completion { position: relative; min-width: 0; }
@@ -208,6 +210,7 @@ input[type=checkbox], progress { accent-color: #84e1b9; }
 .profile-suggestions [role=option]:hover, .profile-suggestions [aria-selected=true] { background: #203d33; color: var(--accent); }
 .profile-overrides { margin-bottom: 7px; font-size: 11px; color: var(--muted); }
 .profile-overrides .button { min-height: 25px; font-size: 11px; padding: 3px 7px; color: var(--accent); border-color: var(--line-muted); max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.profile-overrides code { min-width: 0; max-width: 20ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: inherit; font-family: var(--mono); color: var(--text); }
 .profile-extra { margin-top: 10px; color: var(--muted); }
 .profile-checkbox { display: flex; align-items: center; gap: 7px; margin-top: 7px; font-size: 12px; }
 .profile-no-results { padding: 20px; }
@@ -294,6 +297,8 @@ dialog.docs-explanation { position: fixed; inset: auto; width: min(580px, calc(1
 .doc-markdown td, .doc-markdown th { border: 1px solid var(--line); padding: 5px 7px; text-align: left; }
 .doc-markdown th { background: #202a38; }
 .doc-markdown blockquote { margin: 8px 0; padding-left: 11px; border-left: 2px solid var(--accent); }
+.doc-markdown img { max-width: 100%; height: auto; }
+.doc-markdown [data-doc-marker] { display: block; height: 0; }
 .doc-markdown .doc-jump { background: #3d3e28; outline: 2px solid #8b754b; scroll-margin-top: 15px; }
 @media (max-width: 835px) {
   .docs-layout { grid-template-columns: minmax(0, 1fr); }

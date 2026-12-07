@@ -1,16 +1,16 @@
-const { readFile } = require('node:fs/promises');
-const { join } = require('node:path');
+const { open, readFile, realpath } = require('node:fs/promises');
+const { extname, isAbsolute, join, relative, sep } = require('node:path');
 const { Worker } = require('node:worker_threads');
 const MarkdownIt = require('markdown-it');
 
-const md = new MarkdownIt({ html: false });
+const md = new MarkdownIt({ html: true });
 const escape = md.utils.escapeHtml;
 const limit = 250;
-
-md.renderer.rules.image = (tokens, index, options, env, renderer) => {
-  const token = tokens[index];
-  return '<span class="doc-image-alt">' + escape(renderer.renderInlineAsText(token.children, options, env)) + '</span>';
-};
+const imageTypes = new Map([
+  ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'], ['.webp', 'image/webp'], ['.avif', 'image/avif']
+]);
+const imageLimit = 5 * 1024 * 1024;
 
 function lineAttrs(map) {
   return map ? ' data-doc-start="' + map[0] + '" data-doc-end="' + (map[1] - 1) + '"' : '';
@@ -25,6 +25,36 @@ function codeLines(text, start, map) {
 
 md.renderer.rules.fence = (tokens, index) => codeLines(tokens[index].content, tokens[index].map[0] + 1, tokens[index].map);
 md.renderer.rules.code_block = (tokens, index) => codeLines(tokens[index].content, tokens[index].map[0], tokens[index].map);
+md.renderer.rules.html_block = (tokens, index) => {
+  const { map, content } = tokens[index];
+  return '<span data-doc-marker=""' + lineAttrs(map) + '></span>' + content;
+};
+
+async function documentImage(root, path) {
+  if (typeof path !== 'string' || path.length > 500 || /[\\:\x00-\x1f]/.test(path)) return null;
+  const parts = path.split('/');
+  if (parts.some(part => !part || part.startsWith('.')) || (parts.length > 1 && !['assets', 'docs'].includes(parts[0]))) return null;
+  const type = imageTypes.get(extname(path).toLowerCase());
+  if (!type) return null;
+
+  const base = await realpath(root);
+  const file = await realpath(join(base, ...parts)).catch(error => {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+    throw error;
+  });
+  if (!file) return null;
+  const location = relative(base, file);
+  if (!location || location === '..' || location.startsWith('..' + sep) || isAbsolute(location)) return null;
+  const handle = await open(file, 'r');
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || !info.size || info.size > imageLimit) return null;
+    const buffer = Buffer.alloc(info.size);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead !== buffer.length) return null;
+    return 'data:' + type + ';base64,' + buffer.toString('base64');
+  } finally { await handle.close(); }
+}
 
 function renderDocument(source, path) {
   if (!/\.(?:md|markdown)$/i.test(path)) return codeLines(source, 0, [0, source.split(/\r?\n/).length]);
@@ -160,4 +190,4 @@ function documentContext(source, picked, line, limit) {
   return { scope: 'excerpt around the selected passage', text: source.slice(start, start + limit) };
 }
 
-module.exports = { renderDocument, searchDocuments, translationParts, documentNames, translatedNames, documentContext };
+module.exports = { renderDocument, documentImage, searchDocuments, translationParts, documentNames, translatedNames, documentContext };

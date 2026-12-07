@@ -7,7 +7,7 @@
 
 ## 每次发版
 
-1. 更新 `package.json` 和 `package-lock.json` 中的版本，在 [release-notes.json](release-notes.json) 写入同一版本号、日期、本次变更，并更新 [CHANGELOG.md](CHANGELOG.md)。应用窗口中的升级预览读取打包进 ZIP 的这份发行说明。
+1. 更新 `package.json`、`package-lock.json` 和 [release-notes.json](release-notes.json) 的版本号，在 [CHANGELOG.md](CHANGELOG.md) 追加这次修改的版本和变更。同步补充 `release-notes.json` 的日期和变更，供直接运行源码时预览。构建会汇总 `sinceVersion` 之后的变更并写入 ZIP，用于版本窗口和更新预览。只有上一版已经正式发布到 GitHub Releases，才将 `sinceVersion` 改为该版本并开始新的累计说明。
 2. 在 Windows x64 上使用 Node.js 22.12+ 及系统 .NET Framework 4.x 执行检查和打包。
 
    ```powershell

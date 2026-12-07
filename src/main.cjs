@@ -1,7 +1,7 @@
 const { app, BrowserWindow, clipboard, dialog, ipcMain, net, safeStorage, session, shell } = require('electron');
-const { mkdir, open, readFile, realpath, rename, rm, stat, writeFile } = require('node:fs/promises');
+const { lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } = require('node:fs/promises');
 const { existsSync, mkdirSync } = require('node:fs');
-const { basename, dirname, join, resolve, extname, isAbsolute } = require('node:path');
+const { basename, dirname, join, resolve, extname, isAbsolute, relative, sep } = require('node:path');
 const { homedir } = require('node:os');
 const { Readable } = require('node:stream');
 const { pathToFileURL } = require('node:url');
@@ -20,7 +20,7 @@ const { apiCatalog, routes, apiRequest, readApiResponse } = require('./service-a
 const { launcherUpdater } = require('./launcher-update.cjs');
 const { launcherRepository, checkLauncherRelease } = require('./launcher-releases.cjs');
 const { closeMode, manageWindowClose } = require('./window-close.cjs');
-const { renderDocument, searchDocuments, translationParts, documentNames, translatedNames, documentContext } = require('./documentation.cjs');
+const { renderDocument, documentImage, searchDocuments, translationParts, documentNames, translatedNames, documentContext } = require('./documentation.cjs');
 const { harnessSettings, sessionHarnessSettings, sessionStore, runHarness } = require('./harness.cjs');
 const { allowlistChoices } = require('./harness-permissions.cjs');
 
@@ -68,6 +68,7 @@ let pendingTool;
 let activeDocTask;
 let remoteSession;
 let manualEngineJob;
+const removingEngines = new Set();
 let onlineRelease;
 const apiRequests = new Map();
 const environmentToken = process.env.HF_TOKEN?.trim() || '';
@@ -127,7 +128,7 @@ function snapshot() {
   const { serviceKeyId, ...publicSettings } = settings;
   const documentation = documentedByRelease.get(settings.activeTag);
   return {
-    version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus,
+    version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
     service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
     launchConfig: { file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
       documentation: documentation && { status: documentation.status, matches: documentation.matches, where: documentation.where } },
@@ -463,11 +464,72 @@ function samePath(a, b) {
 async function activate(tag) {
   if (runtime) throw new Error('请先停止当前服务，再切换引擎版本。');
   if (!settings.installed.includes(tag)) throw new Error('该版本尚未安装。');
+  if (removingEngines.has(tag)) throw new Error('该版本正在移除。');
   await releaseParameters(tag);
   if (runtime) throw new Error('请先停止当前服务，再切换引擎版本。');
+  if (!settings.installed.includes(tag) || removingEngines.has(tag)) throw new Error('该版本已移除或正在移除。');
   settings.activeTag = tag;
   publish();
   return save();
+}
+
+function assertEngineRemovable(tag) {
+  if (!/^v?\d+\.\d+\.\d+$/.test(tag) || !settings.installed.includes(tag)) throw new Error('该版本尚未安装。');
+  if (tag === settings.activeTag || (runtime && service.tag === tag)) throw new Error('请先启用其他引擎版本。');
+  if (manualEngineJob || transfers.get('release:' + tag)?.promise) throw new Error('请等待引擎导入或安装完成。');
+}
+
+async function managedEngineDirectory(tag) {
+  const parent = await realpath(versionsDir);
+  const path = join(parent, tag);
+  const info = await lstat(path).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!info) return null;
+  if (!info.isDirectory() || !samePath(await realpath(path), path)) throw new Error('引擎目录无法安全移除。');
+  for (const other of settings.installed) {
+    if (other === tag) continue;
+    const root = await realpath(engineRoot(other)).catch(error => {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+      throw error;
+    });
+    if (!root) continue;
+    const location = relative(path, root);
+    if (!location || (!isAbsolute(location) && location !== '..' && !location.startsWith('..' + sep))) {
+      throw new Error('此引擎目录还有其他已安装版本在引用。');
+    }
+  }
+  return path;
+}
+
+async function removeEngine(tag) {
+  if (closing || removingEngines.has(tag)) return;
+  assertEngineRemovable(tag);
+  removingEngines.add(tag);
+  publish();
+  try {
+    const external = Object.hasOwn(settings.engineRoots, tag);
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning', defaultId: 0, cancelId: 0, noLink: true,
+      buttons: ['取消', external ? '移除记录' : '移到回收站'],
+      message: '移除引擎 ' + tag + '？',
+      detail: external ? '已手动加载的引擎目录会保留，仅移除启动器记录。' : '此引擎目录将移到系统回收站。'
+    });
+    if (response !== 1 || closing) return;
+    assertEngineRemovable(tag);
+    if (!external) {
+      const path = await managedEngineDirectory(tag);
+      if (path) await shell.trashItem(path);
+    }
+    settings.installed = settings.installed.filter(version => version !== tag);
+    delete settings.engineRoots[tag];
+    documentedByRelease.delete(tag);
+    await save();
+  } finally {
+    removingEngines.delete(tag);
+    publish();
+  }
 }
 
 function startTransfer({ id, label, kind, tag, asset, destination, action }) {
@@ -524,11 +586,13 @@ async function recordEngine(tag, manual = false) {
 async function installRelease(tag, source) {
   const id = 'release:' + tag;
   const task = transfers.get(id);
+  if (removingEngines.has(tag)) throw new Error('该版本正在移除。');
   if (settings.installed.includes(tag)) return activate(tag);
   if (source && task?.promise) throw new Error('这个版本已经在下载。');
   if (manualEngineJob?.tag === tag) throw new Error('这个版本正在从本地导入。');
   const item = source || task?.asset || releaseList.find(release => release.tag === tag && release.sha256)
     || await catalog.getRelease(request, tag);
+  if (removingEngines.has(tag)) throw new Error('该版本正在移除。');
   if (manualEngineJob?.tag === tag) throw new Error('这个版本正在从本地导入。');
   const archive = join(downloadsDir, item.name);
   return startTransfer({
@@ -593,6 +657,7 @@ async function chooseEngineSource(mode) {
 
 async function importEngineSource({ mode, path, tag, checksum }) {
   if (closing || manualEngineJob) throw new Error('有一个本地导入任务正在处理。');
+  if (removingEngines.size) throw new Error('请等待引擎移除完成。');
   if (!catalog.releaseAssetLocation(tag)) throw new Error('请填写有效的引擎版本，例如 v0.7.0。');
   if (settings.installed.includes(tag)) {
     await activate(tag);
@@ -1140,6 +1205,7 @@ function bindHandlers() {
     'release:check': () => checkReleases(true),
     'release:install': tag => installRelease(tag),
     'release:activate': tag => activate(tag),
+    'release:remove': removeEngine,
     'release:page': () => shell.openExternal('https://github.com/jesdga95/basalt/releases'),
     'release:folder': () => openFolder(versionsDir),
     'release:link': loadEngineLink,
@@ -1173,6 +1239,10 @@ function bindHandlers() {
     'profile:save': saveLaunchProfile,
     'docs:catalog': tag => [...selectedDocumentation(tag).keys()].sort((a, b) => a.localeCompare(b, 'en')),
     'docs:page': (tag, path) => renderDocument(documentPage(tag, path), path),
+    'docs:image': (tag, path) => {
+      selectedDocumentation(tag);
+      return documentImage(engineRoot(tag), path);
+    },
     'docs:search': (tag, input) => searchDocuments([...selectedDocumentation(tag)], input),
     'docs:assist': assistWithDocument,
     'docs:cancel': () => activeDocTask?.abort(),

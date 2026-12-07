@@ -10,7 +10,15 @@ const project = fileURLToPath(new URL('..', import.meta.url));
 const { values } = parseArgs({ options: { out: { type: 'string', default: 'dist' } } });
 const out = resolve(project, values.out);
 const pkg = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
-const notes = format.validateNotes(JSON.parse(await readFile(join(project, 'release-notes.json'), 'utf8')), pkg.version);
+const metadata = JSON.parse(await readFile(join(project, 'release-notes.json'), 'utf8'));
+const changelog = await readFile(join(project, 'CHANGELOG.md'), 'utf8');
+const changes = changelog.split(/^## /m).slice(1).reverse().flatMap(section => {
+  const [heading, ...lines] = section.split(/\r?\n/);
+  const version = /^(\d+\.\d+\.\d+)\b/.exec(heading)?.[1];
+  if (!version || !format.newerVersion(version, metadata.sinceVersion) || format.newerVersion(version, pkg.version)) return [];
+  return lines.filter(line => line.startsWith('- ')).map(line => line.slice(2).trim().replaceAll('`', ''));
+});
+const notes = format.validateNotes({ ...metadata, changes }, pkg.version);
 const checksums = JSON.parse(await readFile(join(project, 'node_modules', 'electron', 'checksums.json'), 'utf8'));
 const appFiles = /^\/(?:src(?:\/|$)|node_modules(?:\/|$)|package\.json$|release-notes\.json$|LICENSE$|THIRD_PARTY_NOTICES\.md$)/;
 const unusedIcons = /^\/node_modules\/@phosphor-icons\/web\/src\/(?!regular(?:\/|$))/;
@@ -24,7 +32,8 @@ try {
     ...(windows ? { icon: join(project, 'src', 'ui', 'assets', 'basalt-launcher.ico') } : {}),
     electronVersion: pkg.devDependencies.electron,
     download: { cacheRoot: join(project, '.electron-cache'), checksums },
-    ignore: path => path !== '' && path !== '/' && (!appFiles.test(path) || unusedIcons.test(path))
+    ignore: path => path !== '' && path !== '/' && (!appFiles.test(path) || unusedIcons.test(path)),
+    afterCopy: [({ buildPath }) => writeFile(join(buildPath, 'release-notes.json'), JSON.stringify(notes, null, 2) + '\n')]
   });
   if (windows) {
     const system = process.env.SystemRoot || 'C:\\Windows';

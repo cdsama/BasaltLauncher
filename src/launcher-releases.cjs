@@ -37,6 +37,30 @@ async function fromApi(request, repository, arch) {
     sha256: /^sha256:([a-f\d]{64})$/i.exec(asset.digest)?.[1]?.toLowerCase() ?? '' } : null };
 }
 
+function tagFromUrl(value, prefix) {
+  if (!value) return;
+  let url;
+  try { url = new URL(value, github); } catch { return; }
+  const path = url.origin === github && !url.username && !url.password ? url.pathname : '';
+  const tag = path.toLowerCase().startsWith(prefix.toLowerCase()) ? path.slice(prefix.length) : '';
+  if (tag && !tag.includes('/')) return tag;
+}
+
+function pageReleaseTag(repository, url, html) {
+  const route = new URL(repository).pathname + '/releases/';
+  const canonical = /<link\b[^>]*rel="canonical"[^>]*href="([^"]+)"/i.exec(html)?.[1];
+  const direct = tagFromUrl(url, route + 'tag/') || tagFromUrl(canonical, route + 'tag/');
+  if (direct) return direct;
+
+  // Electron can follow the redirect without setting Response.url.
+  const tags = new Set();
+  for (const [, source] of html.matchAll(/<include-fragment\b[^>]*\ssrc\s*=\s*["']([^"']+)["']/gi)) {
+    const tag = tagFromUrl(source, route + 'expanded_assets/');
+    if (tag) tags.add(tag);
+  }
+  if (tags.size === 1) return tags.values().next().value;
+}
+
 async function fromPage(request, repository, arch) {
   const latest = await request(repository + '/releases/latest', { signal: AbortSignal.timeout(15000) });
   if (latest.status === 404 || latest.url?.replace(/\/$/, '').toLowerCase() === (repository + '/releases').toLowerCase()) {
@@ -45,13 +69,10 @@ async function fromPage(request, repository, arch) {
   }
   if (!latest.ok) throw new Error('GitHub Releases 返回 HTTP ' + latest.status + '。');
   const html = await latest.text();
-  const canonical = /<link\b[^>]*rel="canonical"[^>]*href="([^"]+)"/i.exec(html)?.[1];
-  const prefix = repository + '/releases/tag/';
-  const tag = [latest.url, canonical].find(url => url?.toLowerCase().startsWith(prefix.toLowerCase()))?.slice(prefix.length);
+  const tag = pageReleaseTag(repository, latest.url, html);
   if (!tag) {
-    if (latest.url?.toLowerCase() === (repository + '/releases/latest').toLowerCase() &&
-        /no releases|there aren.t any releases/i.test(html)) return null;
-    throw new Error('无法识别 GitHub Releases 的最新版本。');
+    if (/no releases published|there aren.t any releases here/i.test(html)) return null;
+    throw new Error('无法从 GitHub Releases 页面读取版本标签。请检查项目仓库地址或代理连接。');
   }
   const date = /<relative-time\b[^>]*datetime="([^"]+)"/i.exec(html)?.[1];
   const { name, url, ...release } = updateRelease(repository, tag, date, arch);

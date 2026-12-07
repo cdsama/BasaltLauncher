@@ -118,6 +118,10 @@ function bytes(value) {
   return (value / 1024 ** index).toFixed(index < 2 ? 0 : 1) + ' ' + units[index];
 }
 
+function gibibytes(value) {
+  return (value / 1024 ** 3).toFixed(1);
+}
+
 function speed(value) {
   if (value == null) return '—';
   return (value < 0.5 ? '0 B' : bytes(value)) + '/s';
@@ -279,15 +283,16 @@ function renderDashboard() {
   const vram = service.vram;
   const hasVram = service.active && service.reachable && ['loading', 'running'].includes(service.phase) && Boolean(vram);
   const gpuName = hasVram && vram.name || gpu?.name || '';
+  const totalVram = hasVram ? vram.total : gpu?.memory * 1024 ** 2;
+  const capability = gpu && gpuName === gpu.name && gpu.capability ? 'CUDA CC ' + gpu.capability : '';
   $('dash-gpu').textContent = gpuName.replace(/^(NVIDIA )/, '').replace(/ Workstation Edition$/, '') || (hardware.python === null ? '正在检测' : '未检测到');
   $('dash-gpu').title = gpuName;
-  $('dash-vram').textContent = gpu && gpuName === gpu.name ? (gpu.memory / 1024).toFixed(0) + ' GiB VRAM · CUDA CC ' + gpu.capability : 'NVIDIA GPU';
+  $('dash-vram').textContent = [totalVram > 0 ? gibibytes(totalVram) + ' GiB VRAM' : '', capability].filter(Boolean).join(' · ') || 'NVIDIA GPU';
   $('dash-vram-usage').hidden = !hasVram;
   if (hasVram) {
     const percent = Math.min(100, 100 * vram.used / vram.total);
-    const gb = bytes => (bytes / 1e9).toFixed(1);
     $('dash-vram-meter').value = percent;
-    $('dash-vram-values').textContent = `${gb(vram.used)} / ${gb(vram.total)} GB · ${percent.toFixed(1)}%`;
+    $('dash-vram-values').textContent = `${gibibytes(vram.used)} / ${gibibytes(vram.total)} GiB · ${percent.toFixed(1)}%`;
   }
   const key = JSON.stringify([settings.activeTag, model?.name, model?.missing, hardware.python]);
   if (key === checklistKey) return;
@@ -359,18 +364,27 @@ function renderReleases() {
     const task = state.transfers.find(entry => entry.id === 'release:' + item.tag);
     const controls = [];
     if (current) controls.push(pill('当前版本', 'green'));
-    else if (installed) controls.push(action('启用', 'release:activate', item.tag, { disabled: runningService() }));
+    else if (installed) {
+      const removing = state.removingEngines.includes(item.tag);
+      const inUse = state.service.active && state.service.tag === item.tag;
+      controls.push(action('启用', 'release:activate', item.tag, { disabled: runningService() || removing }),
+        action(removing ? '正在移除…' : '移除', 'release:remove', item.tag, {
+          icon: 'trash', kind: 'ghost', disabled: removing || inUse || (task && !['done', 'error', 'paused'].includes(task.phase))
+        }));
+    }
     else controls.push(taskButton(task, 'release:install', item.tag) ||
       action(newer && item === latest && settings.activeTag ? '安装更新' : '安装', 'release:install', item.tag, {
         icon: 'download-simple', kind: item === latest ? 'primary' : 'secondary', disabled: !item.sha256
       }));
     const meta = [settings.engineRoots[item.tag], item.name, item.size ? bytes(item.size) : item.sizeLabel, item.published ? new Date(item.published).toLocaleDateString('zh-CN') : null, task?.error || (task && task.phase !== 'done' ? taskPhases[task.phase] : null)].filter(Boolean).join(' · ');
-    entries.push(row({ name: item.tag, description: meta, glyph: 'package', children: controls }));
+    const entry = el('div', 'release-entry');
+    entry.append(row({ name: item.tag, description: meta, glyph: 'package', children: controls }));
     if (item.notes) {
       const details = el('details', 'release-notes');
       details.append(el('summary', '', '发行说明'), el('pre', '', item.notes));
-      entries.push(details);
+      entry.append(details);
     }
+    entries.push(entry);
   }
   list.replaceChildren(...entries);
 }

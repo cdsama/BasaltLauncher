@@ -8,6 +8,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   const save = byId('profile-save');
   const revert = byId('profile-revert');
   const restart = byId('profile-restart');
+  const overridableScopes = new Set(['entry', 'engine']);
   let groups = [];
   let active = 'binding';
   let snapshot;
@@ -114,6 +115,17 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     return Array.isArray(value) ? value.length > 0 : value != null && String(value).trim() !== '';
   }
 
+  function visibleInScope(field) {
+    if (scope.value) return field.type !== 'model' && (field.scope === 'model' || overridableScopes.has(field.scope));
+    return field.type === 'model' || field.scope !== 'model';
+  }
+
+  function valueLabel(value) {
+    if (Array.isArray(value)) return value.join('、');
+    if (typeof value === 'boolean') return value ? 'On' : 'Off';
+    return String(value);
+  }
+
   function currentValue(field) {
     const { key } = field;
     let value;
@@ -124,7 +136,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       value = snapshot.launchConfig.apiKeyReadError ? '读取失败' : snapshot.launchConfig.hasApiKey ? '已加密保存' : undefined;
     } else {
       value = blockFor(field, false)?.[key];
-      if (!hasValue(value) && scope.value && ['entry', 'engine'].includes(field.scope)) {
+      if (!hasValue(value) && scope.value && overridableScopes.has(field.scope)) {
         value = draft.profile.engine[key];
         inherited = hasValue(value);
       }
@@ -133,10 +145,11 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   }
 
   function otherOverrides(field) {
-    if (field.type === 'model' || !['model', 'entry', 'engine'].includes(field.scope)) return [];
-    const selected = scope.value || (field.scope === 'model' ? draft.selectedModel : '');
-    return snapshot.settings.models.filter(model =>
-      model.id !== selected && hasValue(draft.profile.models[model.id]?.[field.key]));
+    if (field.type === 'model' || (field.scope !== 'model' && !overridableScopes.has(field.scope))) return [];
+    return snapshot.settings.models.flatMap(model => {
+      const value = draft.profile.models[model.id]?.[field.key];
+      return model.id !== scope.value && hasValue(value) ? [{ model, value }] : [];
+    });
   }
 
   function configured(field) {
@@ -151,8 +164,20 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     target.classList.toggle('is-set', present);
     target.closest('.profile-parameter').classList.toggle('is-set', configured(field));
     if (present) {
-      const label = Array.isArray(value) ? value.join('、') : value === true ? 'On' : value === false ? 'Off' : String(value);
-      target.textContent = inherited ? '继承全局 · ' + label : label;
+      const label = el('span', 'profile-value', valueLabel(value));
+      const source = el('small', 'profile-value-source');
+      if (inherited) source.textContent = '继承全局';
+      else if (scope.value) {
+        const model = snapshot.settings.models.find(item => item.id === scope.value);
+        const name = el('span', '', model.name);
+        name.setAttribute('data-no-translate', '');
+        source.append('模型', ' · ', name);
+      } else if (field.type === 'model') source.textContent = '启动主模型';
+      else if (field.type === 'secret') source.textContent = '系统凭据存储';
+      else if (field.scope === 'server') source.textContent = '公共服务设置';
+      else if (field.scope === 'cli') source.textContent = '公共启动选项';
+      else source.textContent = '全局';
+      target.replaceChildren(label, source);
     } else {
       if (field.type === 'config') target.textContent = '默认 · ' + snapshot.launchConfig.file;
       else target.textContent = defaultValue === '无' || field.type === 'model' ? '未设置' : '默认 · ' + defaultValue;
@@ -161,8 +186,8 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
 
   function blockFor(field, create = true) {
     const profile = draft.profile;
-    const id = scope.value || (field.scope === 'model' ? draft.selectedModel : '');
-    if (id && ['model', 'entry', 'engine'].includes(field.scope)) {
+    const id = scope.value;
+    if (id && (field.scope === 'model' || overridableScopes.has(field.scope))) {
       if (create) profile.models[id] ??= {};
       return profile.models[id];
     }
@@ -407,7 +432,6 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       if (control.isConnected) control.focus();
       else filter.focus({ preventScroll: true });
     });
-    if (field.scope === 'model' && !blockFor(field, false) && !scope.value && !draft.selectedModel) control.disabled = true;
     group.append(control.tagName === 'INPUT' && field.options?.length ? autocomplete(control, field) : control, clear);
   }
 
@@ -462,14 +486,20 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const overrides = otherOverrides(field);
     if (overrides.length) {
       const links = el('div', 'profile-overrides actions');
-      links.append(el('span', '', '模型设置'));
-      for (const model of overrides) {
+      links.append(el('span', '', '复制其他模型的值'));
+      for (const { model, value } of overrides) {
         const link = button(model.name, 'ghost');
-        link.title = '查看 ' + model.name + ' 的 ' + field.key;
+        link.append(el('code', '', valueLabel(value)));
+        link.dataset.valueModel = model.id;
+        link.setAttribute('data-no-translate', '');
+        link.title = Array.isArray(value) ? value.join('\n') : String(value);
         link.addEventListener('click', () => {
-          scope.value = model.id;
-          render();
-          [...content.querySelectorAll('[data-key]')].find(item => item.dataset.key === field.key)?.scrollIntoView({ block: 'nearest' });
+          blockFor(field)[field.key] = clone(value);
+          const updated = renderRow(field);
+          row.replaceWith(updated);
+          updateButtons();
+          updateMarks();
+          [...updated.querySelectorAll('[data-value-model]')].find(item => item.dataset.valueModel === model.id)?.focus({ preventScroll: true });
         });
         links.append(link);
       }
@@ -520,7 +550,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   }
 
   function matchesFilter(field, query) {
-    return (!selectedWhere || whereFor(field).some(tag => selectedWhere.has(tag))) &&
+    return visibleInScope(field) && (!selectedWhere || whereFor(field).some(tag => selectedWhere.has(tag))) &&
       (!filter.checked || configured(field)) && (!query ||
         [field.key, field.range, field.description, field.defaultValue].join(' ').toLowerCase().includes(query));
   }
@@ -546,7 +576,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
 
   function updateMarks() {
     if (filter.checked) renderNavigation();
-    const counts = new Map(groups.map(([id, , , fields]) => [id, fields.filter(configured).length]));
+    const counts = new Map(groups.map(([id, , , fields]) => [id, fields.filter(field => visibleInScope(field) && configured(field)).length]));
     for (const link of navigation.querySelectorAll('[data-profile-page]')) {
       const id = link.dataset.profilePage;
       const count = id === 'changed' ? [...counts.values()].reduce((sum, value) => sum + value, 0) : counts.get(id) || 0;
@@ -561,8 +591,9 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   function renderNavigation() {
     if (!snapshot || !groups.length) return;
     const query = search.value.trim().toLowerCase();
-    const matching = new Set(groups.filter(group => groupMatches(group, query)).map(([id]) => id));
-    const stamp = JSON.stringify([active, Boolean(query), filter.checked, [...matching]]);
+    const scopedGroups = groups.filter(group => group[3].some(visibleInScope));
+    const matching = new Set(scopedGroups.filter(group => groupMatches(group, query)).map(([id]) => id));
+    const stamp = JSON.stringify([active, Boolean(scope.value), Boolean(query), filter.checked, [...matching]]);
     if (navigationStamp === stamp) return;
     navigationStamp = stamp;
     for (const category of navigation.querySelectorAll('[data-profile-category]')) categoryState.set(category.dataset.profileCategory, category.open);
@@ -602,9 +633,9 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       const block = category(id, title, groups.filter(([key]) => matching.has(key) && keys.includes(key)));
       if (block) menu.push(block);
     }
-    const unmatched = category('unmatched', '未匹配分类', groups.filter(([key]) => !matching.has(key)));
+    const unmatched = category('unmatched', '未匹配分类', scopedGroups.filter(([key]) => !matching.has(key)));
     if (unmatched) menu.push(unmatched);
-    if (!filter.checked && !query) menu.push(tab('json', '高级 JSON'));
+    if (!scope.value && !filter.checked && !query) menu.push(tab('json', '高级 JSON'));
     navigation.replaceChildren(...menu);
   }
 
@@ -643,7 +674,10 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     else if (active === 'changed') active = selectedPage;
     refreshFilters();
   });
-  scope.addEventListener('change', render);
+  scope.addEventListener('change', () => {
+    if (scope.value && active === 'json') active = selectedPage;
+    refreshFilters();
+  });
 
   async function refreshDraft() {
     const latest = await api.snapshot();

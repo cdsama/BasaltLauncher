@@ -27,6 +27,16 @@ function createDocumentEditor({ api, el, button, cleanError }) {
   let searchTimer;
   let job;
   let catalogReady = Promise.resolve();
+  const sanitizer = {
+    elements: [
+      'a', 'abbr', 'b', 'blockquote', 'br', 'caption', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt', 'em',
+      'figcaption', 'figure', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'kbd', 'li', 'mark', 'ol', 'p',
+      'picture', 'pre', 'q', 's', 'samp', 'small', 'span', 'strong', 'sub', 'summary', 'sup', 'table', 'tbody',
+      'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul', 'var'
+    ],
+    attributes: ['align', 'alt', 'colspan', 'data-doc-start', 'data-doc-end', 'data-doc-marker', 'dir', 'height', 'href',
+      'id', 'lang', 'name', 'open', 'rowspan', 'scope', 'src', 'start', 'title', 'width']
+  };
 
   function feedback(message, error = false, inExplanation = false) {
     const notice = byId(inExplanation ? 'explanation-notice' : 'notice');
@@ -50,8 +60,39 @@ function createDocumentEditor({ api, el, button, cleanError }) {
     byId('cancel').hidden = !job;
   }
 
+  function documentUrl() {
+    return new URL('https://docs.invalid/' + currentPath.split('/').map(encodeURIComponent).join('/'));
+  }
+
+  function showHTML(target, html) {
+    const template = el('template');
+    template.setHTML(html, { sanitizer });
+    const fragment = template.content;
+    for (const node of fragment.querySelectorAll('[id], [name]')) {
+      node.dataset.docAnchor = node.id || node.getAttribute('name');
+      node.removeAttribute('id');
+      node.removeAttribute('name');
+    }
+    const base = documentUrl();
+    for (const image of fragment.querySelectorAll('img')) {
+      const placeholder = el('span', 'doc-image-alt', image.alt);
+      image.replaceWith(placeholder);
+      try {
+        const src = image.getAttribute('src');
+        const url = src && new URL(src, base);
+        if (!url || url.origin !== base.origin) continue;
+        void api['docs:image'](tag, decodeURIComponent(url.pathname.slice(1))).then(data => {
+          if (!data || !placeholder.isConnected) return;
+          image.src = data;
+          placeholder.replaceWith(image);
+        }).catch(() => {});
+      } catch { /* Show the image description when the path is invalid. */ }
+    }
+    target.replaceChildren(fragment);
+  }
+
   function showArticle(useTranslation) {
-    article.innerHTML = useTranslation ? translation : original;
+    showHTML(article, useTranslation ? translation : original);
     byId('mode').hidden = !translation;
     byId('original').setAttribute('aria-pressed', String(!useTranslation));
     byId('translated').setAttribute('aria-pressed', String(useTranslation));
@@ -72,13 +113,17 @@ function createDocumentEditor({ api, el, button, cleanError }) {
 
   function jumpTo({ line, fragment } = {}) {
     const blocks = [...article.querySelectorAll('[data-doc-start]')];
-    const destination = fragment ? [...article.querySelectorAll('[id]')].find(item => item.id === fragment)
+    const match = fragment ? [...article.querySelectorAll('[data-doc-anchor]')].find(item => item.dataset.docAnchor === fragment)
       : Number.isInteger(line) ? blocks.filter(item => +item.dataset.docStart <= line && +item.dataset.docEnd >= line)
         .sort((a, b) => (a.dataset.docEnd - a.dataset.docStart) - (b.dataset.docEnd - b.dataset.docStart)).at(0)
         || blocks.find(item => +item.dataset.docStart >= line)
       : null;
+    const destination = match?.hasAttribute('data-doc-marker') ? match.nextElementSibling || match : match;
     if (destination) {
       article.querySelector('.doc-jump')?.classList.remove('doc-jump');
+      for (let parent = destination.parentElement; parent && parent !== article; parent = parent.parentElement) {
+        if (parent.tagName === 'DETAILS') parent.open = true;
+      }
       destination.classList.add('doc-jump');
       destination.scrollIntoView({ block: 'center' });
     } else document.getElementById('main').scrollTop = 0;
@@ -252,7 +297,7 @@ function createDocumentEditor({ api, el, button, cleanError }) {
     const quote = el('blockquote', '', text);
     quote.title = text;
     const answer = el('div', 'doc-markdown docs-answer');
-    answer.innerHTML = html;
+    showHTML(answer, html);
     turn.append(quote, answer);
     explanationBody.append(turn);
     turn.scrollIntoView({ block: 'start', container: 'nearest' });
@@ -309,7 +354,7 @@ function createDocumentEditor({ api, el, button, cleanError }) {
     const inExplanation = explanation.contains(link);
     const report = message => feedback(message, true, inExplanation);
     try {
-      const base = new URL('https://docs.invalid/' + currentPath.split('/').map(encodeURIComponent).join('/'));
+      const base = documentUrl();
       const url = new URL(link.getAttribute('href'), base);
       if (url.origin !== base.origin) {
         void api['docs:open-link'](url.href).catch(error => report(cleanError(error)));

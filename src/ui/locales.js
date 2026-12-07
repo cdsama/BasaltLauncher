@@ -50,6 +50,7 @@ Python 环境|Python environment|Python 環境
 正在从 GitHub 获取发行版本…|Fetching releases from GitHub…|GitHub からリリースを取得中…
 检查更新后可安装当前平台的发行包。|Check for updates to find a build for this platform.|更新を確認して、この環境向けのビルドを取得できます。
 暂无发行版本|No releases available|利用できるリリースがありません
+正在移除…|Removing…|削除中…
 未安装|Not installed|未インストール
 本地模型|Local models|ローカルモデル
 尚未选择模型|No model selected|モデルが未選択です
@@ -138,6 +139,12 @@ Release 页面|Release page|リリースページ
 仅显示已修改|Show configured options only|設定済みの項目のみ表示
 编辑范围|Edit scope|編集範囲
 全局|Global|グローバル
+启动主模型|Primary model|起動するメインモデル
+系统凭据存储|System credential store|システムの資格情報ストア
+公共服务设置|Shared service settings|共有サービス設定
+公共启动选项|Shared launch options|共有起動オプション
+继承全局|Inherited from global settings|グローバル設定から継承
+复制其他模型的值|Copy a value from another model|別のモデルから値をコピー
 有未保存更改|Unsaved changes|未保存の変更
 放弃更改|Discard changes|変更を破棄
 保存配置|Save configuration|設定を保存
