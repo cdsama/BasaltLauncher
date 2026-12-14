@@ -40,6 +40,7 @@ const groups = [
     item('model', 'model', 'model', '无，须选模型', '模型库中的 .basalt 文件', '提供权重、分词器、聊天模板以及随包附带的视觉和草稿能力。'),
     item('alias', 'model', 'text', '由模型包决定', '字符串', 'API 对外公布的模型名称。多模型配置中的别名应唯一。'),
     text('host', server, '127.0.0.1', 'IPv4、IPv6 或主机名', '服务监听地址。0.0.0.0 或 :: 监听全部接口。非回环地址需要访问密钥。', { format: 'host' }),
+    choice('health-loading', server, '200', '200 503', '模型加载、切换或唤醒期间 /health 返回的 HTTP 状态码。选择 503 可让反向代理等待服务就绪。'),
     integer('port', server, '8080', '1–65535', '服务使用的 TCP 端口。', 1, 65535),
     item('config', command, 'config', 'Basalt 无默认文件；启动器会生成配置', '现有 v2 JSON 文件', '可把现有配置导入编辑器。启动时使用应用生成的配置副本，原文件保留。'),
     path('python', command, '启动器准备的发行包 .venv', '已安装发行包依赖的 Python 3.12+ 可执行文件', '用 --python 直接指定服务解释器。留空时自动使用发行包的虚拟环境。')
@@ -77,6 +78,8 @@ const groups = [
     number('cost-cache-hit', server, '继承 cost-in', '≥ 0 美元 / 百万 Token', '缓存命中的输入 Token 单价。', 0)
   ]],
   ['sampling', '采样与思考', 'server', [
+    number('thinking-temperature', server, sampled, '≥ 0', '仅调整思考阶段的采样温度，结束思考后恢复普通 temperature。请求可单独覆盖。', 0),
+    choice('script-filter', engine, off, 'off auto ban-cjk', '抑制回答中意外混入的文字系统。auto 根据提示词自动抑制，ban-cjk 强制禁止中日韩文字，中文对话请勿启用。'),
     number('temperature', entry, sampled, '≥ 0；0 = 贪心', '缩放采样分布，较大的值增加随机性。', 0),
     number('top-p', entry, sampled, '0 < p ≤ 1；1 关闭', '保留累计概率刚达到 p 的候选 Token。', 0, 1, true),
     integer('top-k', entry, sampled, '≥ 0 的整数；0 或 -1 关闭', '只保留概率最高的 K 个 Token。', -1),
@@ -88,6 +91,7 @@ const groups = [
     integer('seed', entry, sampled, anyInt, '固定采样的随机种子。'),
     choice('reasoning-effort', entry, '模型聊天模板默认', 'none low medium high xhigh max', '请求未指定思考模式或预算时使用的强度。具体模型支持的值见「模型测试」。'),
     integer('reasoning-budget-tokens', entry, '0', nonnegative, '未在请求中指定预算时，允许生成的思考 Token 数。', 0),
+    integer('thinking-max-codeblocks', entry, '0（关闭）', nonnegative, '思考阶段完成指定数量的围栏代码块后切换到正式回答，避免反复改写代码。', 0),
     integer('thinking-loop-tokens', entry, '256', '≥ 0；0 关闭', '同一 Token 在思考中重复到该次数时结束思考。', 0),
     item('answer-room', entry, 'mixed', auto, 'auto 或 ≥ 0 的整数；0 关闭', '为结束思考和生成最终回答预留输出空间。', { options: ['auto'], min: 0, whole: true })
   ]],
@@ -186,7 +190,7 @@ groups.push(
   ['drafting', '草稿与推测解码', 'drafting', [
     integer('spec', engine, 'MTP / Inkling / ERNIE 为 8；DeepSeek / Hy4 为 6；Qwen3.8-27B 为 16；其余 0',
       '非负整数；0 或 1 关闭；Qwen3.8-27B 上限 16', '每一轮最多验证的草稿 Token 数。', 0),
-    choice('drafter', engine, '单卡 dflash2；多卡 mtp', 'dflash2 mtp', '为含两个草稿器的 Qwen4-35B-A3B 选用其中一个。层切分不支持 dflash2。'),
+    choice('drafter', engine, '单卡 dflash2；多卡 mtp', 'dflash2 mtp dmtp', '为 Qwen4-35B-A3B 选择草稿器。dmtp 需要匹配的混合草稿权重，层切分不支持 dflash2。'),
     path('draft-vocab', engine, 'data/draft-vocab/inkling2-dflash2.txt', '文件路径或 none', 'Inkling 2 Mini 的 DFlash 2 草稿词表；none 表示计算整个词表。'),
     choice('draft-experts', engine, '32', '0 32 64 96 128', 'DeepSeek 草稿阶段保留的专家数。0 表示全部 128。', { numericOptions: true }),
     integer('suffix-draft', engine, '3 Token', '≥ 0；0 表示只使用草稿器', rope + '找到长度至少为指定数值的历史匹配片段后，据此填充草稿窗口。', 0),
@@ -206,6 +210,10 @@ groups.push(
     integer('turn-token', engine, '248045', 'Token ID，非负整数', '识别消息回合开始的 Token ID。', 0),
     integer('tail-role-token', engine, '-1（关闭）', 'Token ID 或 -1', '识别可纳入根检查点的短角色开头。', -1),
     integer('conversation-cache-mib', engine, '0（关闭）', 'MiB，非负整数', '在 RAM 中保留已停放会话的预算。', 0),
+    integer('conversation-cache-prefault-mib', engine, '0（关闭）', 'MiB，非负整数', '为 Qwen4 停放会话在后台预先准备主机内存缓冲区。', 0),
+    choice('conversation-cache-eviction', engine, 'lru', 'lru value', '内存不足时，lru 淘汰最久未使用的会话，value 优先淘汰每 MiB 可节省的提示词计算最少的会话。'),
+    integer('conversation-cache-disk-min-tokens', engine, '由模型决定，多数为 8192', nonnegative, '达到此 Token 数才将会话写入磁盘，不影响内存缓存。', 0),
+    integer('conversation-cache-disk-queue-mib', engine, '4096 MiB', 'MiB，非负整数', '限制排队写入磁盘的会话占用的内存。单个会话超过预算时跳过写入。', 0),
     integer('conversation-cache-slots', engine, '4', nonnegative, '停放会话使用的缓存槽数。', 0),
     integer('conversation-cache-min-free-mib', engine, '2560 MiB', 'MiB，非负整数', '保存会话时须为系统保留的空闲内存。', 0),
     integer('conversation-cache-min-tokens', engine, '0', nonnegative, '符合停放条件的会话最少需要多少 Token。', 0),
@@ -213,6 +221,8 @@ groups.push(
     path('conversation-cache-dir', engine, '模型缓存目录', '目录路径', '将该模型的会话缓存写到其他目录。')
   ]],
   ['vision', '视觉与视频', 'vision', [
+    path('vision-exe', entry, '引擎旁的 basalt-vision 可执行文件', '可执行文件路径', '指定独立视觉编码器路径。vision 选择 cpu 或 GPU 编号时生效。'),
+    flag('media-cache', entry, off, '在支持的模型上配合 vision dynamic 复用内存中的图像嵌入，减少重复编码。'),
     item('vision', entry, 'mixed', off, 'off、dynamic、cpu 或 GPU 编号', '为有视觉投影器的模型设置编码方式。GPU 编号使用独立视觉进程。单图上限 32 MiB 和 6400 万像素。', { options: ['off', 'dynamic', 'cpu'], min: 0, whole: true, stringNumber: true }),
     list('image-url-host', server, none, '每行一个 HOST 或 HOST:PORT', '允许远端请求指定这些主机上的 HTTP(S) 图片或视频。'),
     list('image-dir', server, none, '每行一个目录路径', '允许远端请求读取这些目录中的媒体文件。'),

@@ -44,8 +44,7 @@ function normalizeHost(value) {
   return '';
 }
 
-function normalizeValue(key, raw) {
-  const option = fields[key];
+function normalizeValue(key, raw, option = fields[key]) {
   if (!option) return raw;
   const fail = () => { throw new Error(key + ' 的取值无效。可用值或范围：' + option.range); };
   if (option.type === 'list') {
@@ -88,7 +87,7 @@ function normalizeValue(key, raw) {
   return value;
 }
 
-function normalizeBlock(input, scope) {
+function normalizeBlock(input, scope, discovered) {
   const output = {};
   for (const [key, value] of Object.entries(record(input))) {
     if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key) || key === 'api-key' || key === 'model') {
@@ -97,28 +96,45 @@ function normalizeBlock(input, scope) {
     if (value == null) continue;
     if (fields[key] && !scopes(fields[key]).includes(scope)) throw new Error(key + ' 不适用于该配置范围。');
     if (scope === 'cli' && !fields[key]) throw new Error('未识别的命令行配置项：' + key);
-    output[key] = normalizeValue(key, value);
+    const item = discovered.get(key);
+    if (item && !item.unresolved && !scopes(item).includes(scope)) throw new Error(key + ' 不适用于该配置范围。');
+    output[key] = item?.uncertain && item.type === 'text' ? value : normalizeValue(key,value,fields[key] || item);
   }
   return output;
 }
 
-function normalizeProfile(input, modelIds) {
+function normalizeProfile(input, modelIds, scan) {
+  const discovered = new Map(scan?.items.map(item=>[item.key,item]));
   const profile = blankProfile();
   const ids = new Set(modelIds);
-  for (const scope of ['server', 'engine', 'cli']) profile[scope] = normalizeBlock(input[scope], scope);
+  for (const scope of ['server', 'engine', 'cli']) profile[scope] = normalizeBlock(input[scope], scope, discovered);
   for (const [id, options] of Object.entries(record(input.models))) {
-    if (ids.has(id)) profile.models[id] = normalizeBlock(options, 'model');
+    if (ids.has(id)) profile.models[id] = normalizeBlock(options, 'model',discovered);
   }
+  const previous = Array.isArray(input.discovered) ? input.discovered : [];
+  const keys = new Set([profile.engine,profile.server,...Object.values(profile.models)].flatMap(Object.keys));
+  const tracked = [...keys].filter(k=>!fields[k] && (discovered.has(k) || previous.includes(k)));
+  if (tracked.length) profile.discovered = tracked;
   if (Array.isArray(input.extraModels)) profile.extraModels = [...new Set(input.extraModels.filter(id => ids.has(id)))];
   return profile;
 }
 
-function compileConfig(profile, models) {
+function unavailableKeys(profile, scan) {
+  const keys = new Set(scan?.unavailable || []);
+  if (scan && !scan.missing.length) {
+    for (const key of profile.discovered || []) if (!fields[key] && !scan.items.some(f=>f.key===key)) keys.add(key);
+  }
+  return keys;
+}
+
+function compileConfig(profile, models, scan) {
+  const unavailable = unavailableKeys(profile,scan);
+  const filter = block => Object.fromEntries(Object.entries(block || {}).filter(([key])=>!unavailable.has(key)));
   return {
     version: 2,
-    models: models.map(model => ({ ...profile.models[model.id], model: resolve(model.path) })),
-    engine: profile.engine,
-    server: profile.server
+    models: models.map(model => ({ ...filter(profile.models[model.id]), model: resolve(model.path) })),
+    engine: filter(profile.engine),
+    server: filter(profile.server)
   };
 }
 
@@ -217,4 +233,17 @@ function listenSettings(profile) {
   return { host, port, loopback, url: 'http://' + (isIP(connect) === 6 ? '[' + connect + ']' : connect) + ':' + port };
 }
 
-module.exports = { blankProfile, migrateProfile, scopes, normalizeProfile, compileConfig, undocumentedFields, readReleaseDocumentation, listenSettings };
+function serveArgs(plan,configFile,liveKeyFile) {
+  const args = ['serve','--config',configFile];
+  if (plan.pythonPath) args.push('--python',plan.pythonPath);
+  if (plan.resetTotals) args.push('--totals-reset');
+  if (plan.keyPath || plan.key) args.push('--api-key-file',plan.keyPath || liveKeyFile);
+  return args;
+}
+
+function commandLine(executable,args,windows = process.platform==='win32') {
+  const quote = value => "'" + String(value).replaceAll("'",windows ? "''" : "'\\''") + "'";
+  return (windows ? '& ' : '') + [executable,...args].map(value=>/^[-a-zA-Z0-9_.]+$/.test(value)?value:quote(value)).join(' ');
+}
+
+module.exports = { serveArgs, commandLine, unavailableKeys, blankProfile, migrateProfile, scopes, normalizeProfile, compileConfig, undocumentedFields, readReleaseDocumentation, listenSettings };

@@ -51,6 +51,17 @@ async function restoreTransfer(record, { downloadsDir, installed, models }) {
     destination = join(downloadsDir, location.name);
     label = location.name;
     finished = installed.includes(tag);
+  } else if (kind === 'conversion') {
+    const source = record.asset;
+    if (!Array.isArray(source?.inputs) || typeof record.destination !== 'string' || !isAbsolute(record.destination)) return null;
+    const inputs = source.inputs.map(f => savedAsset(modelAssetLocation(source.repo, source.revision, f.path, true), f));
+    if (inputs.includes(null)) return null;
+    [asset] = require('./conversion.cjs').plans(inputs);
+    if (!asset || modelKey(asset) !== id || basename(record.destination) !== id + '-source') return null;
+    if (source.sourceOnly) asset.sourceOnly = true;
+    destination = record.destination;
+    label = asset.path;
+    finished = models.some(m => m.id === 'converted-' + id && !m.missing);
   } else if (kind === 'model') {
     if (typeof id !== 'string' || !/^[a-f\d]{24}$/.test(id) ||
         typeof record.destination !== 'string' || !isAbsolute(record.destination)) return null;
@@ -68,7 +79,7 @@ async function restoreTransfer(record, { downloadsDir, installed, models }) {
   const phase = finished || record.phase === 'done' ? 'done' : record.phase === 'error' ? 'error' : 'paused';
   const total = asset?.size || size(record.total);
   const bytes = phase === 'done' ? total || size(record.bytes)
-    : await savedBytes(destination, record.bytes);
+    : kind === 'conversion' ? size(record.bytes) : await savedBytes(destination, record.bytes);
   const elapsedMs = Number.isFinite(record.metrics?.elapsedMs) ? Math.max(0, record.metrics.elapsedMs) : 0;
   const transferredBytes = size(record.metrics?.transferredBytes);
   const averageSpeed = elapsedMs > 0 && transferredBytes > 0 ? transferredBytes * 1000 / elapsedMs : null;

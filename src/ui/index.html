@@ -140,6 +140,43 @@
             <button class="button primary" data-cmd="model:import"><i class="ph ph-plus"></i> 导入模型</button>
           </div>
         </div>
+        <div class="panel">
+          <div class="converter-tools">
+            <div class="actions"><strong>模型转换</strong><span id="converter-badge"></span>
+              <button class="button ghost" id="converter-files">手动下载清单</button>
+              <button class="button secondary" data-cmd="model:source">导入原模型</button>
+            </div>
+            <small id="converter-status"></small>
+            <div class="actions">
+              <button class="button secondary" id="converter-download"><i class="ph ph-download-simple"></i>下载转换脚本</button>
+              <button class="button secondary" id="converter-guide"><i class="ph ph-book-open"></i>转换说明</button>
+            </div>
+          </div>
+          <dialog id="guide-dialog" aria-labelledby="guide-heading">
+            <div class="dialog-heading"><h2 id="guide-heading">转换说明</h2><button class="icon-button" data-close="guide-dialog" aria-label="关闭">×</button></div>
+            <p>以下方案按 Basalt v0.7.3 整理。分片须全部下载并保留原名，基础包和配套权重须与主模型匹配。</p>
+            <label>选择模型<select id="guide-model"></select></label>
+            <div id="guide-list"></div>
+          </dialog>
+          <dialog id="converter-dialog">
+            <div class="dialog-heading"><h2>手动下载转换脚本</h2><button class="icon-button" data-close="converter-dialog" aria-label="关闭">×</button></div>
+            <p>按清单中的相对路径将文件放入当前引擎目录，保留已有文件。返回模型库后会自动识别 tools/convert/convert.py。</p>
+            <button class="button secondary" data-cmd="release:current-folder">打开当前引擎目录</button>
+            <button id="converter-home" class="button ghost"></button>
+            <div class="actions"><strong id="converter-count"></strong><button class="button secondary" id="converter-copy">复制全部下载地址</button></div>
+            <div id="converter-list"></div>
+          </dialog>
+          <div id="source-library"></div>
+        </div>
+        <dialog id="source-dialog">
+          <div class="dialog-heading"><h2>转换为 Basalt</h2><button class="icon-button" data-close="source-dialog">×</button></div>
+          <p id="source-name"></p>
+          <label>基础模型与输入条件<select id="source-type"></select></label>
+          <div id="source-extra"></div>
+          <p id="source-args"></p><details><summary>输入文件</summary><pre id="source-files"></pre></details>
+          <div class="actions"><button class="button secondary" data-close="source-dialog">取消</button>
+            <button class="button primary" id="source-go">开始转换</button></div>
+        </dialog>
         <div id="model-library" class="panel"></div>
       </section>
 
@@ -230,8 +267,10 @@
       <section id="view-profile" class="view" hidden>
         <div class="page-head">
           <div><h1>启动配置</h1><p>更改将在下次启动 Basalt 时应用。</p></div>
-          <button class="button secondary" data-cmd="settings:config-docs"><i class="ph ph-book-open"></i> 参数文档</button>
+          <div class="actions"><button class="button secondary" id="profile-scan"><i class="ph ph-arrows-clockwise"></i>重新扫描参数</button>
+          <button class="button secondary" data-cmd="settings:config-docs"><i class="ph ph-book-open"></i> 参数文档</button></div>
         </div>
+        <p id="profile-scan-summary"></p>
         <div class="panel profile-bar">
           <label class="input-icon" for="profile-search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="profile-search" type="search" placeholder="搜索参数名或释义" aria-label="搜索启动参数"></label>
           <label class="profile-filter"><input id="profile-filter" type="checkbox"> 仅显示已修改</label>
@@ -253,6 +292,15 @@
           <div id="profile-navigation" class="panel profile-navigation" aria-label="参数分页"></div>
           <section id="profile-content" class="panel" aria-label="启动参数"><div class="empty">正在加载参数目录…</div></section>
         </div>
+        <div class="actions profile-bottom"><button class="button secondary" id="profile-preview"><i class="ph ph-terminal-window"></i>预览最终启动命令</button></div>
+        <dialog id="launch-preview">
+          <div class="dialog-heading"><h2>最终启动命令</h2><button class="icon-button" data-close="launch-preview" aria-label="关闭">×</button></div>
+          <p id="preview-note"></p>
+          <div class="actions"><strong id="preview-platform"></strong><button class="button ghost" id="preview-copy-command">复制命令</button></div>
+          <pre id="preview-command"></pre>
+          <div class="actions"><strong>配置 JSON</strong><button class="button ghost" id="preview-copy-config">复制配置</button></div>
+          <pre id="preview-config"></pre>
+        </dialog>
       </section>
 
       <section id="view-test" class="view harness-layout" aria-label="模型测试" hidden>

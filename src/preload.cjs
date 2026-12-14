@@ -1,11 +1,11 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const actions = [
-  'snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder',
+  'snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder', 'release:current-folder',
   'release:link', 'release:choose', 'release:import',
-  'model:import', 'model:select', 'model:remove', 'model:folder',
-  'market:search', 'market:files', 'market:download', 'market:token', 'transfer:pause', 'transfer:clear',
-  'profile:catalog', 'profile:import', 'profile:api-key', 'profile:save',
+  'model:source', 'model:convert', 'model:discard', 'model:converter-download', 'model:converter-status', 'model:converter-files', 'model:import', 'model:select', 'model:remove', 'model:folder',
+  'market:search', 'market:files', 'market:download', 'market:source-only', 'market:token', 'transfer:pause', 'transfer:clear',
+  'profile:catalog', 'profile:scan', 'profile:preview', 'profile:import', 'profile:api-key', 'profile:save',
   'docs:catalog', 'docs:page', 'docs:image', 'docs:search', 'docs:assist', 'docs:cancel', 'docs:open-link',
   'settings:save', 'settings:launcher', 'settings:startup', 'settings:proxy', 'settings:directory', 'settings:python', 'settings:diagnose', 'settings:locale', 'settings:harness',
   'settings:platforms', 'settings:config-docs', 'settings:api-docs', 'settings:data',

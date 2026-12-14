@@ -10,6 +10,30 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   const restart = byId('profile-restart');
   const overridableScopes = new Set(['entry', 'engine']);
   let groups = [];
+  let builtIn = [];
+  const destinations = new Map();
+  const scanButton = byId('profile-scan');
+  const preview = byId('profile-preview');
+  function mergeCatalog() {
+    const scan = snapshot?.launchConfig.discovery;
+    const extra = [...(scan?.items || [])];
+    if (scan && !scan.missing.length) {
+      for (const key of draft?.profile.discovered || []) {
+        if (!extra.some(f=>f.key===key)) extra.push({key,discovered:true,unresolved:true,scope:'entry',
+          type:'text',where:['不兼容'],description:'当前引擎不再列出此参数，保留设置但启动时跳过。',range:'未说明',defaultValue:'未说明'});
+      }
+    }
+    groups = [...builtIn];
+    if (extra.length) groups.push(['discovered','新发现参数','engine',extra]);
+    navigationStamp = null;
+    if (active === 'discovered' && !extra.length) active = selectedPage = 'binding';
+    const summary = byId('profile-scan-summary');
+    summary.textContent = !scan ? '启用引擎后自动发现新参数。' :
+      [snapshot.settings.activeTag, '引擎标志 ' + scan.engineCount, '服务选项 ' + scan.serverCount,
+       '新发现参数 ' + scan.items.length, scan.ignored.length + ' 个诊断、内部或独立命令选项未加入配置',
+       scan.missing.length ? '扫描不完整：' + scan.missing.join('、') : ''].filter(Boolean).join(' · ');
+    summary.title = [...(scan?.errors || []), ...(scan?.ignored || [])].join('\n');
+  }
   let active = 'binding';
   let snapshot;
   let draft;
@@ -44,6 +68,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const locked = busy || snapshot?.service.restarting;
     byId('profile-dirty').hidden = !dirty;
     save.disabled = !dirty || locked;
+    scanButton.disabled = preview.disabled = locked || !snapshot?.settings.activeTag;
     revert.disabled = !dirty || locked;
     restart.disabled = locked || !snapshot?.settings.activeTag || snapshot.service.phase === 'stopping';
     restart.lastElementChild.textContent = snapshot?.service.restarting ? '正在重启…' : '重启服务';
@@ -70,12 +95,14 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   }
 
   function update(state) {
+    if (snapshot?.settings.activeTag !== state.settings.activeTag) destinations.clear();
     snapshot = state;
     updateButtons();
     const stamp = JSON.stringify([savedState(), state.settings.models, state.settings.activeTag, state.launchConfig]);
     if (stamp === lastView) return;
     lastView = stamp;
     if (!draft || !changed()) resetDraft();
+    mergeCatalog();
     fillScope();
     renderWhere();
     render();
@@ -174,7 +201,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
         source.append('模型', ' · ', name);
       } else if (field.type === 'model') source.textContent = '启动主模型';
       else if (field.type === 'secret') source.textContent = '系统凭据存储';
-      else if (field.scope === 'server') source.textContent = '公共服务设置';
+      else if (field.scope === 'server' || (field.unresolved && blockFor(field,false) === draft.profile.server)) source.textContent = '公共服务设置';
       else if (field.scope === 'cli') source.textContent = '公共启动选项';
       else source.textContent = '全局';
       target.replaceChildren(label, source);
@@ -192,6 +219,10 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       return profile.models[id];
     }
     if (field.scope === 'model') return undefined;
+    if (field.unresolved) {
+      const target = destinations.get(field.key) || ['server','engine'].find(s=>Object.hasOwn(profile[s],field.key));
+      return target ? profile[target] : undefined;
+    }
     return profile[field.scope === 'entry' ? 'engine' : field.scope];
   }
 
@@ -413,8 +444,13 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
         if (!rawValue) delete block[key];
         else if (type === 'flag') block[key] = control.value === 'true';
         else if (type === 'list') block[key] = rawValue.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+        else if (field.uncertain && type === 'number' && Number.isFinite(Number(rawValue))) block[key] = Number(rawValue);
         else block[key] = rawValue;
       }
+      const pick = field.uncertain && byId('value-type-'+key);
+      if (pick) pick.disabled = hasValue(block?.[key]);
+      const target = field.unresolved && !scope.value && byId('target-'+key);
+      if (target) target.disabled = hasValue(block?.[key]);
       clear.disabled = !hasValue(block?.[key]);
       setCurrent(field, current);
       updateButtons();
@@ -429,6 +465,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       control.value = '';
       write();
       refreshFiltered();
+      if (field.unresolved && control.isConnected) renderContent();
       if (control.isConnected) control.focus();
       else filter.focus({ preventScroll: true });
     });
@@ -468,6 +505,10 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     title.append(...whereFor(field).map(tag => pill(tag)));
     const docs = snapshot.launchConfig.documentation;
     const matches = docs?.matches[field.key];
+    const unavailable = snapshot.launchConfig.discovery?.unavailable.includes(field.key) || field.where.includes('不兼容');
+    if (field.source) title.append(pill(field.source));
+    if (field.uncertain) title.append(pill('请核对推断信息','amber'));
+    if (unavailable) title.append(pill('当前版本未识别，启动时跳过','amber'));
     if (matches?.length) {
       name.title = '文档位置\n' + matches.join('\n');
       const link = button('查看文档', 'ghost', 'book-open');
@@ -484,7 +525,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     row.append(title, el('p', 'profile-description', field.description));
     const current = appendDetails(row, field);
     const overrides = otherOverrides(field);
-    if (overrides.length) {
+    if (overrides.length && (!field.unresolved || blockFor(field,false) || scope.value)) {
       const links = el('div', 'profile-overrides actions');
       links.append(el('span', '', '复制其他模型的值'));
       for (const { model, value } of overrides) {
@@ -504,6 +545,39 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
         links.append(link);
       }
       row.append(links);
+    }
+    if (field.unresolved && !scope.value) {
+      const line = el('label','profile-target','作用域未确认，请选择写入位置');
+      const target = board('target-'+field.key);
+      target.append(option('请选择',''),option('server · 公共服务','server'),option('engine · 全局默认，可由模型覆盖','engine'));
+      const block = blockFor(field,false);
+      target.value = block === draft.profile.server ? 'server' : block ? 'engine' : '';
+      target.disabled = hasValue(block?.[field.key]);
+      target.onchange = () => {
+        if (target.value) destinations.set(field.key,target.value);
+        else destinations.delete(field.key);
+        row.replaceWith(renderRow(field));
+      };
+      line.append(target);
+      row.append(line);
+      if (!block) return row;
+    }
+    if (field.uncertain && field.type === 'text') {
+      const value = blockFor(field,false)?.[field.key];
+      const line = el('label','profile-target','值类型');
+      const pick = board('value-type-'+field.key);
+      pick.append(option('文本','text'),option('数值','number'),option('开关','flag'),option('列表（每行一项）','list'));
+      pick.value = Array.isArray(value) ? 'list' : typeof value==='boolean' ? 'flag' : typeof value==='number' ? 'number' : 'text';
+      pick.disabled = hasValue(value);
+      pick.title = '清除当前值后可更换类型';
+      pick.onchange = () => {
+        const controls = row.querySelector('.profile-control');
+        controls.replaceChildren();
+        standardControls({...field,type:pick.value},controls,current);
+      };
+      line.append(pick);
+      row.append(line);
+      field = {...field,type:pick.value};
     }
     const controls = el('div', 'profile-control actions');
     if (field.type === 'model') mainModelControls(field, controls);
@@ -628,7 +702,9 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const menu = [];
     if (query) menu.push(tab('search', '搜索结果'));
     if (filter.checked) menu.push(tab('changed', '全部已修改'));
+    if (matching.has('discovered')) menu.push(tab('discovered','新发现参数'));
     const grouped = new Set(sections.flatMap(([, , keys]) => keys));
+    grouped.add('discovered');
     for (const [id, title, keys] of [...sections, ['other', '其他', groups.filter(([id]) => !grouped.has(id)).map(([id]) => id)]]) {
       const block = category(id, title, groups.filter(([key]) => matching.has(key) && keys.includes(key)));
       if (block) menu.push(block);
@@ -715,7 +791,33 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     render();
   });
 
-  void api['profile:catalog']().then(result => { groups = result; renderWhere(); render(); })
+  scanButton.onclick = () => void perform(async()=>{
+    const scan = await api['profile:scan']();
+    update(await api.snapshot());
+    toast('发现 ' + scan.items.length + ' 个未收录参数' + (scan.missing.length ? '，部分命令不可用' : ''));
+  });
+  preview.onclick = () => void perform(async()=>{
+    const plan = await api['profile:preview'](draft);
+    const json = JSON.stringify(plan.config,null,2);
+    byId('preview-note').textContent = [
+      '工作目录：' + plan.cwd,
+      (changed() ? '包含尚未保存的修改。' : '') + '配置文件在启动时写入，预览不会更改磁盘文件。',
+      plan.temporaryKey ? '密钥文件仅在服务运行期间生成，预览不包含密钥明文。' : '',
+      plan.skipped.length ? '当前版本跳过：' + plan.skipped.join('、') : ''
+    ].filter(Boolean).join('\n');
+    byId('preview-platform').textContent = plan.platform==='win32' ? 'PowerShell' : 'Shell';
+    byId('preview-command').textContent = plan.command;
+    byId('preview-config').textContent = json;
+    for (const [id,value] of [['command',plan.command],['config',json]]) {
+      byId('preview-copy-'+id).onclick = async()=>{
+        await api['clipboard:write'](value);
+        toast('已复制');
+      };
+    }
+    byId('launch-preview').showModal();
+  });
+
+  void api['profile:catalog']().then(result => { builtIn = result; mergeCatalog(); renderWhere(); render(); })
     .catch(error => { content.replaceChildren(el('p', 'error inset', cleanError(error))); });
   return { update };
 }

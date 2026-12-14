@@ -158,8 +158,8 @@ function validPack(file) {
     && file.split('/').every(part => part && part !== '.' && part !== '..');
 }
 
-function modelAssetLocation(repo, revision, path) {
-  if (!validRepo(repo) || typeof revision !== 'string' || !/^[a-f\d]{40}$/i.test(revision) || !validPack(path)) return null;
+function modelAssetLocation(repo, revision, path, input = false) {
+  if (!validRepo(repo) || typeof revision !== 'string' || !/^[a-f\d]{40}$/i.test(revision) || !(input ? require('./conversion.cjs').safeInput(path) : validPack(path))) return null;
   return { repo, revision, path, url: HF + '/' + repo + '/resolve/' + revision + '/' + path.split('/').map(encodeURIComponent).join('/') };
 }
 
@@ -201,7 +201,7 @@ async function getModelFiles(request, repo, token) {
     const { value, headers: responseHeaders } = await json(request, url, headers);
     for (const entry of value) {
       if (entry.type !== 'file') continue;
-      const location = modelAssetLocation(repo, info.sha, entry.path);
+      const location = modelAssetLocation(repo, info.sha, entry.path, !validPack(entry.path));
       if (!location) continue;
       files.push({
         ...location, size: entry.lfs?.size ?? entry.size ?? 0,
@@ -212,7 +212,7 @@ async function getModelFiles(request, repo, token) {
     const nextUrl = next ? new URL(next, url) : null;
     url = nextUrl?.origin === HF && nextUrl.pathname.startsWith('/api/models/') ? nextUrl.href : null;
   }
-  return files.sort((a, b) => a.path.localeCompare(b.path));
+  return [...files.filter(f => validPack(f.path)).sort((a,b) => a.path.localeCompare(b.path)), ...require('./conversion.cjs').plans(files)];
 }
 
 module.exports = {

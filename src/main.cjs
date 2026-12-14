@@ -13,6 +13,7 @@ const { loadTransfers, modelFilename, modelKey } = require('./transfer-state.cjs
 const { createServiceView, serviceSession } = require('./service-view.cjs');
 const { attachmentExtensions } = require('./test-request.cjs');
 const { documentedReasoning, inspectReasoning } = require('./reasoning.cjs');
+const discovery = require('./parameter-discovery.cjs');
 const { groups: profileGroups } = require('./profile-options.cjs');
 const launch = require('./launch-profile.cjs');
 const { proxyConfig, proxySettings } = require('./network.cjs');
@@ -52,7 +53,7 @@ const defaultKeyId = 'default';
 const validKeyId = /^(?:default|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/;
 
 let settings = {
-  activeTag: '', installed: [], models: [], selectedModel: '', profile: launch.blankProfile(), serviceKeyId: defaultKeyId,
+  sources: {}, activeTag: '', installed: [], models: [], selectedModel: '', profile: launch.blankProfile(), serviceKeyId: defaultKeyId,
   modelDir: join(homedir(), 'Basalt Models'), pythonPath: '',
   autoCheck: true, autoInstall: false, proxy: proxySettings(), engineRoots: {}, locale: 'zh-CN', harness: harnessSettings(),
   launcherRepository: defaultRepository, closeMode: 'ask', autoStartService: false
@@ -126,15 +127,21 @@ function requestAsset(url, { headers, signal }) {
   });
 }
 
+const conversion = require('./source-library.cjs').library({
+  dialog, shell, window: () => window, settings: () => settings, save, publish, engineRoot, transfers,
+  storeModel, log, downloadModel, startTransfer, request
+});
+
 function snapshot() {
   const latest = releaseList[0] ?? null;
   const { serviceKeyId, ...publicSettings } = settings;
   const documentation = documentedByRelease.get(settings.activeTag);
   return {
-    version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
+    conversionOptions: { recipes: require('./recipes.cjs').recipes, fields: require('./recipes.cjs').fields },
+    converter: conversion.script(), converterStatus: conversion.status(), version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
     startup: { supportsStartAtLogin, startAtLogin },
     service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
-    launchConfig: { file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
+    launchConfig: { discovery: documentation?.scan, file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
       documentation: documentation && { status: documentation.status, matches: documentation.matches, where: documentation.where } },
     newer: Boolean(latest && (!settings.activeTag || catalog.compareVersions(latest.tag, settings.activeTag) > 0)),
     token: {
@@ -322,12 +329,37 @@ function setApiKey(input) {
   return next;
 }
 
-async function releaseParameters(tag) {
+const scans = new Map();
+async function releaseParameters(tag,force=false) {
   if (!tag) return;
-  if (!documentedByRelease.has(tag)) {
-    documentedByRelease.set(tag, await launch.readReleaseDocumentation(engineRoot(tag)));
-  }
-  return documentedByRelease.get(tag);
+  if (scans.has(tag)) return scans.get(tag);
+  if (!force && documentedByRelease.has(tag)) return documentedByRelease.get(tag);
+  const work = (async () => {
+    const root = engineRoot(tag);
+    const docs = await launch.readReleaseDocumentation(root);
+    try {
+      docs.scan = await discovery.scan(root,tag,docs.pages,dataDir,writeData,force);
+    } catch (error) {
+      docs.scan = {...discovery.discover({},docs.pages),errors:[error.message]};
+    }
+    for (const item of docs.scan.items) {
+      const paths = [...docs.pages].filter(([path,text])=>/\.md$/i.test(path) &&
+        (text.includes('--'+item.key) || text.includes('`'+item.key+'`'))).map(([path])=>path);
+      if (paths.length) docs.matches[item.key] = paths;
+    }
+    documentedByRelease.set(tag,docs);
+    return docs;
+  })();
+  scans.set(tag,work);
+  try { return await work; } finally { scans.delete(tag); }
+}
+
+async function rescanParameters() {
+  const tag = settings.activeTag;
+  if (!tag) throw new Error('请先启用引擎。');
+  const docs = await releaseParameters(tag,true);
+  publish();
+  return docs.scan;
 }
 
 function selectedDocumentation(tag) {
@@ -480,7 +512,7 @@ function getModel(id) {
 async function storeModel(model) {
   const existing = settings.models.find(entry => entry.id === model.id || samePath(entry.path, model.path));
   if (existing) {
-    Object.assign(existing, { missing: false, size: model.size });
+    Object.assign(existing, { missing: false, size: model.size, path: model.path });
   } else {
     settings.models.push(model);
   }
@@ -493,19 +525,56 @@ function samePath(a, b) {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+let switchingTag = '';
 async function activate(tag) {
-  if (runtime) throw new Error('请先停止当前服务，再切换引擎版本。');
-  if (!settings.installed.includes(tag)) throw new Error('该版本尚未安装。');
-  if (removingEngines.has(tag)) throw new Error('该版本正在移除。');
-  await releaseParameters(tag);
-  if (runtime) throw new Error('请先停止当前服务，再切换引擎版本。');
-  if (!settings.installed.includes(tag) || removingEngines.has(tag)) throw new Error('该版本已移除或正在移除。');
-  settings.activeTag = tag;
+  if (closing || restarting || service.phase === 'stopping') throw new Error('请等待当前服务操作完成。');
+  if (!settings.installed.includes(tag) || removingEngines.has(tag)) throw new Error('该版本未安装或正在移除。');
+  if (tag === settings.activeTag) return;
+  const previous = settings.activeTag;
+  const current = runtime;
+  switchingTag = tag;
+  restarting = true;
   publish();
-  return save();
+  try {
+    if (current) {
+      const { response } = await dialog.showMessageBox(window, {
+        type: 'question', defaultId: 0, cancelId: 0, noLink: true,
+        buttons: ['取消', '切换并重启'],
+        message: '从 ' + previous + ' 切换到 ' + tag + '？',
+        detail: '将立即停止当前服务，中断正在处理的请求，然后使用已保存的启动配置自动启动 ' + tag + '。'
+      });
+      if (response !== 1 || closing) return;
+    }
+    if (!await engine.executableIn(engineRoot(tag))) throw new Error('目标引擎文件缺失，请重新安装该版本。');
+    await releaseParameters(tag);
+    const plan = current && prepareLaunch(tag);
+    if (plan) {
+      for (const item of plan.models) {
+        if (!await engine.isFile(item.path)) throw new Error('模型文件不存在：' + item.name);
+      }
+      if (plan.keyPath) await fileKey(plan.keyPath);
+    }
+    if (closing || runtime !== current) return;
+    if (current) await stopService();
+    if (closing) return;
+    settings.activeTag = tag;
+    try { await save(); }
+    catch (error) {
+      settings.activeTag = previous;
+      if (current && !closing) startService(prepareLaunch(previous));
+      throw error;
+    }
+    if (plan && !closing) startService(plan);
+  } finally {
+    switchingTag = '';
+    restarting = false;
+    publish();
+  }
 }
 
 function assertEngineRemovable(tag) {
+  if (tag === switchingTag) throw new Error('正在切换至该引擎。');
+  if (conversion.active.has(tag)) throw new Error('该引擎正在转换模型。');
   if (!/^v?\d+\.\d+\.\d+$/.test(tag) || !settings.installed.includes(tag)) throw new Error('该版本尚未安装。');
   if (tag === settings.activeTag || (runtime && service.tag === tag)) throw new Error('请先启用其他引擎版本。');
   if (manualEngineJob || transfers.get('release:' + tag)?.promise) throw new Error('请等待引擎导入或安装完成。');
@@ -821,21 +890,23 @@ async function discoverReasoning(current, model) {
   setService({ reasoning: profile });
 }
 
-function prepareLaunch() {
-  if (!settings.activeTag) throw new Error('请先安装一个 Basalt 版本。');
-  const { profile, selectedModel } = settings;
+function prepareLaunch(tag = settings.activeTag, source = settings) {
+  if (!tag) throw new Error('请先安装一个 Basalt 版本。');
+  const { profile, selectedModel } = source;
   if (!selectedModel && !profile.server['mock-engine']) throw new Error('请先添加并选择一个模型。');
   const ids = [...new Set([selectedModel, ...profile.extraModels].filter(Boolean))];
   const models = profile.server['mock-engine'] ? [] : ids.map(getModel);
   const missing = models.find(model => model.missing);
   if (missing) throw new Error('模型文件不存在：' + missing.name);
-  const tag = settings.activeTag;
   const root = engineRoot(tag);
   const undocumented = launch.undocumentedFields(profile, models, documentedByRelease.get(tag));
   if (profile.server['model-cache-mib'] > 0 && (process.platform !== 'linux' || models.length < 2)) {
     throw new Error('model-cache-mib 需要 Linux 和两个或更多模型。');
   }
-  const config = launch.compileConfig(profile, models);
+  const scan = documentedByRelease.get(tag)?.scan;
+  const config = launch.compileConfig(profile, models,scan);
+  const skipped = [...launch.unavailableKeys(profile,scan)].filter(k=>
+    [profile.engine,profile.server,...models.map(m=>profile.models[m.id])].some(block=>block && Object.hasOwn(block,k)));
   const listening = launch.listenSettings(profile);
   const keyPath = profile.cli['api-key-file'] ? resolve(dataDir, profile.cli['api-key-file']) : '';
   const key = serviceKey.key;
@@ -843,7 +914,7 @@ function prepareLaunch() {
   if (serviceKey.error && !keyPath) throw new Error('无法读取已保存的 api-key。请在启动配置中重新设置或清除。');
   if (!listening.loopback && !keyPath && !key) throw new Error('对外监听需要设置 api-key 或 api-key-file。');
   const pythonPath = profile.cli.python ? resolve(dataDir, profile.cli.python) : '';
-  return { tag, root, models, config, undocumented, listening, keyPath, key,
+  return { tag, root, models, config, skipped, undocumented, listening, keyPath, key,
     pythonPath, basePython: settings.pythonPath, resetTotals: profile.cli['totals-reset'] };
 }
 
@@ -899,16 +970,17 @@ function startService(plan) {
       await engine.checkPort(listening.host, listening.port);
       if (pythonPath) await engine.findPython(pythonPath, signal);
       else await engine.preparePython(root, basePython, signal, log);
+      if (documentedByRelease.get(tag)?.scan?.missing.includes('serve --help')) {
+        void rescanParameters().catch(error=>log(error.message));
+      }
       const env = await engine.engineEnvironment();
       signal.throwIfAborted();
-      const args = ['serve', '--config', configFile];
-      if (pythonPath) args.push('--python', pythonPath);
-      if (resetTotals) args.push('--totals-reset');
+      const args = launch.serveArgs(plan,configFile,liveKeyFile);
+      if (plan.skipped.length) log('当前版本未识别，已跳过：' + plan.skipped.join('、') + '\n');
       if (keyPath || key) {
         const apiKey = keyPath ? await fileKey(keyPath) : key;
         current.apiHeaders = { 'x-api-key': apiKey };
         if (!keyPath) await writeFile(liveKeyFile, apiKey + '\n', { mode: 0o600 });
-        args.push('--api-key-file', keyPath || liveKeyFile);
       }
       await writeData(configFile, JSON.stringify(config, null, 2));
       signal.throwIfAborted();
@@ -966,10 +1038,34 @@ async function restartService() {
   }
 }
 
-function downloadModel(id) {
+function downloadModel(id, offline = false, sourceOnly = false) {
+  if (settings.sources[id]?.local || transfers.get(id)?.kind === 'local') throw new Error('请在模型库确认本地模型的转换条件。');
   const task = transfers.get(id);
-  const file = task?.asset || remoteFiles.get(id);
+  const file = task?.asset || remoteFiles.get(id) || settings.sources[id];
   if (!file) throw new Error('请打开原来的 Hugging Face 仓库并选择同一模型文件。');
+  if (file.inputs) {
+    const dir = settings.sources[id]?.dir || task?.destination || join(settings.modelDir, id + '-source');
+    const headers = catalog.hfHeaders(getHfToken());
+    const only = sourceOnly || (!offline && task && task.phase !== 'done' && file.sourceOnly);
+    return startTransfer({ id, label: file.path, kind: 'conversion', asset: { ...file, sourceOnly: Boolean(only) }, destination: dir,
+      async action(signal, progress) {
+        if (offline && settings.sources[id]) {
+          return conversion.convert(id, settings.sources[id], signal, progress);
+        }
+        let offset = 0;
+        for (const input of file.inputs) {
+          await download(requestAsset, input, join(dir, require('./conversion.cjs').inputName(input.path)), { signal, headers,
+            progress: (phase, bytes) => progress(phase, offset + bytes, file.size) });
+          offset += input.size;
+        }
+        const source = { ...file, dir };
+        settings.sources[id] = source;
+        await save();
+        publish();
+        if (!only) await conversion.convert(id, source, signal, progress);
+      }
+    });
+  }
   const name = file.path.split('/').at(-1);
   const path = task?.destination || join(settings.modelDir, modelFilename(id, file.path));
   const token = getHfToken();
@@ -995,7 +1091,8 @@ async function listModelFiles(repo) {
       task.label = file.path.split('/').at(-1);
       recovered = true;
     }
-    return { id, path: file.path, size: file.size, sha256: file.sha256 };
+    return { id, path: file.path, size: file.size, sha256: file.sha256, format: file.format,
+      files: file.inputs?.map(f => f.path), doc: file.doc };
   });
   if (recovered) {
     await saveDownloads().catch(() => {});
@@ -1054,7 +1151,7 @@ async function importLaunchConfig() {
   draft.server = config.server || {};
   draft.engine = config.engine || {};
   draft.extraModels = ids.slice(1);
-  const profile = launch.normalizeProfile(draft, library.map(model => model.id));
+  const profile = launch.normalizeProfile(draft, library.map(model => model.id),documentedByRelease.get(settings.activeTag)?.scan);
   settings.models = [...settings.models, ...library.filter(model => !settings.models.some(item =>
     item.id === model.id || samePath(item.path, model.path)))];
   Object.assign(settings, { selectedModel: ids[0] || '', profile });
@@ -1210,7 +1307,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
 async function saveLaunchProfile({ profile, selectedModel }) {
   const ids = settings.models.map(model => model.id);
   if (selectedModel && !ids.includes(selectedModel)) throw new Error('所选模型已从模型库移除。');
-  const next = launch.normalizeProfile(profile, ids);
+  const next = launch.normalizeProfile(profile, ids,documentedByRelease.get(settings.activeTag)?.scan);
   next.extraModels = next.extraModels.filter(modelId => modelId !== selectedModel);
   Object.assign(settings, { profile: next, selectedModel: selectedModel || '' });
   await save();
@@ -1255,10 +1352,21 @@ function bindHandlers() {
     'release:activate': tag => activate(tag),
     'release:remove': removeEngine,
     'release:page': () => shell.openExternal('https://github.com/jesdga95/basalt/releases'),
+    'release:current-folder': async () => {
+      if (!settings.activeTag) throw new Error('请先启用引擎。');
+      const error = await shell.openPath(engineRoot(settings.activeTag));
+      if (error) throw new Error(error);
+    },
     'release:folder': () => openFolder(versionsDir),
     'release:link': loadEngineLink,
     'release:choose': chooseEngineSource,
     'release:import': importEngineSource,
+    'model:source': conversion.add,
+    'model:convert': conversion.start,
+    'model:converter-download': conversion.downloadTool,
+    'model:converter-status': conversion.inspectTool,
+    'model:converter-files': conversion.manualFiles,
+    'model:discard': async id => { await conversion.discard(id); await saveDownloads(); },
     'model:import': importModels,
     'model:select': async id => {
       const model = getModel(id);
@@ -1271,7 +1379,8 @@ function bindHandlers() {
     'model:folder': id => id ? shell.showItemInFolder(getModel(id).path) : openFolder(settings.modelDir),
     'market:search': term => catalog.searchModels(request, String(term ?? '').slice(0, 150), getHfToken()),
     'market:files': listModelFiles,
-    'market:download': downloadModel,
+    'market:download': id => downloadModel(id),
+    'market:source-only': id => downloadModel(id, false, true),
     'market:token': setHfToken,
     'transfer:pause': id => transfers.get(id)?.controller?.abort(),
     'transfer:clear': async () => {
@@ -1282,6 +1391,17 @@ function bindHandlers() {
       publish();
     },
     'profile:catalog': () => profileGroups,
+    'profile:scan': rescanParameters,
+    'profile:preview': async ({profile,selectedModel}) => {
+      const tag = settings.activeTag;
+      const normalized = launch.normalizeProfile(profile,settings.models.map(m=>m.id),documentedByRelease.get(tag)?.scan);
+      const plan = prepareLaunch(tag,{profile:normalized,selectedModel});
+      const executable = await engine.executableIn(plan.root);
+      if (!executable) throw new Error('引擎文件缺失。');
+      const args = launch.serveArgs(plan,configFile,liveKeyFile);
+      return {command:launch.commandLine(executable,args),cwd:plan.root,config:plan.config,
+        skipped:plan.skipped,platform:process.platform,temporaryKey:Boolean(plan.key)};
+    },
     'profile:import': importLaunchConfig,
     'profile:api-key': setApiKey,
     'profile:save': saveLaunchProfile,
@@ -1442,7 +1562,7 @@ else {
       return transfer.promise;
     });
     manualEngineJob?.controller.abort();
-    void Promise.allSettled([stopService(), ...jobs, manualEngineJob?.promise, credentialWrites, writes, updater.shutdown()]).finally(() => app.quit());
+    void Promise.allSettled([stopService(), conversion.shutdown(), ...jobs, manualEngineJob?.promise, credentialWrites, writes, updater.shutdown()]).finally(() => app.quit());
   });
   app.on('will-quit', windowClose.destroy);
 }

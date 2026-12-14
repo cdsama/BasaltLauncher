@@ -17,7 +17,7 @@ async function isFile(path) {
   }
 }
 
-function run(program, args, { cwd, log, signal, timeout, env, capture = Infinity } = {}) {
+function run(program, args, { cwd, log, signal, timeout, env, includeStderr = false, capture = Infinity } = {}) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -37,7 +37,7 @@ function run(program, args, { cwd, log, signal, timeout, env, capture = Infinity
       signal?.removeEventListener('abort', abort);
       if (signal?.aborted) reject(signal.reason);
       else if (expired) reject(new Error(program + ' 执行超时。'));
-      else if (code === 0) resolve(stdout);
+      else if (code === 0) resolve(includeStderr ? stdout + '\n' + stderr : stdout);
       else reject(new Error((stderr || stdout).trim().slice(-1800) || program + ' 退出，状态 ' + (code ?? endingSignal)));
     });
   });
@@ -153,7 +153,7 @@ async function apiJson(runtime, path, signal) {
   const response = await fetch(runtime.url + path, {
     headers: runtime.apiHeaders, signal: AbortSignal.any([signal, AbortSignal.timeout(2100)]), redirect: 'error'
   });
-  if (!response.ok) throw new Error('HTTP ' + response.status);
+  if (!response.ok && !(path === '/health' && response.status === 503)) throw new Error('HTTP ' + response.status);
   return response.json();
 }
 

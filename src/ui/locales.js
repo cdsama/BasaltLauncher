@@ -15,6 +15,12 @@ const interfaceMessages = new Map(`
 引擎版本|Engine releases|エンジンのバージョン
 引擎文档|Engine docs|エンジンドキュメント
 模型测试|Model test|モデルテスト
+新发现参数|New parameters|新しいパラメーター
+重新扫描参数|Rescan parameters|パラメーターを再スキャン
+预览最终启动命令|Preview launch command|起動コマンドをプレビュー
+最终启动命令|Launch command|起動コマンド
+复制命令|Copy command|コマンドをコピー
+复制配置|Copy configuration|設定をコピー
 启动配置|Launch configuration|起動設定
 设置|Settings|設定
 下载任务|Downloads|ダウンロード
@@ -80,6 +86,41 @@ Basalt 进程输出与加载状态|Basalt process output and load status|Basalt 
 选择要运行的模型，或导入本地 .basalt 文件。|Choose a model or import a local .basalt file.|モデルを選ぶか、ローカルの .basalt ファイルを読み込みます。
 模型目录|Model folder|モデルフォルダー
 导入模型|Import model|モデルを読み込む
+切换并重启|Switch and restart|切り替えて再起動
+打开当前引擎目录|Open active engine folder|使用中のエンジンのフォルダーを開く
+模型转换|Model conversion|モデル変換
+下载转换脚本|Download converter|変換スクリプトをダウンロード
+手动下载清单|Manual downloads|手動ダウンロード一覧
+手动下载转换脚本|Download converter manually|変換スクリプトの手動ダウンロード
+复制全部下载地址|Copy all URLs|すべてのURLをコピー
+已下载 · 校验通过|Downloaded · Verified|ダウンロード済み・検証済み
+引擎脚本可用|Engine script ready|エンジンスクリプトが利用可能
+转换说明|Conversion guide|変換ガイド
+必需|Required|必須
+可选|Optional|任意
+按清单中的相对路径将文件放入当前引擎目录，保留已有文件。返回模型库后会自动识别 tools/convert/convert.py。|Keep existing files and place downloads under the active engine directory using the listed paths. The library detects tools/convert/convert.py automatically.|既存ファイルを残し、一覧の相対パスに従ってエンジンフォルダーに配置してください。ライブラリで tools/convert/convert.py を自動認識します。
+未下载|Not downloaded|未ダウンロード
+未启用引擎|No active engine|エンジン未選択
+缺少依赖|Missing dependencies|依存ファイルが不足
+文件损坏或不完整|Damaged or incomplete|破損または不完全
+导入原模型|Import source model|変換元を読み込む
+转换为 Basalt|Convert to Basalt|Basalt に変換
+基础模型与输入条件|Base model and requirements|ベースモデルと入力条件
+配套权重|Additional weights|追加の重み
+使用已识别的配套文件|Use detected files|検出したファイルを使用
+手动选择 mmproj / DSpark|Choose mmproj / DSpark|mmproj / DSpark を選択
+仅主模型（文本）|Text only|テキストのみ
+输入文件|Input files|入力ファイル
+开始转换|Start conversion|変換を開始
+未转换|Unconverted|未変換
+转换中|Converting|変換中
+已转换 · 原模型|Converted · Source|変換済み・変換元
+转换|Convert|変換
+移除记录|Remove entry|登録を解除
+删除原模型|Delete source|変換元を削除
+查看原模型|View source|変換元を表示
+仅下载|Download only|ダウンロードのみ
+下载并转换|Download and convert|ダウンロードして変換
 搜索仓库并下载可用于 Basalt 的模型文件。|Find and download model files for Basalt.|Basalt 用のモデルを検索、ダウンロードします。
 访问令牌|Access token|アクセストークン
 搜索模型或输入仓库名|Search models or enter a repository|モデルまたはリポジトリを検索

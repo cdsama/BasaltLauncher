@@ -9,7 +9,7 @@ const phases = {
   running: ['服务运行中', 'green'], stopping: ['正在停止', 'amber'], error: ['启动或运行失败', 'red']
 };
 const taskPhases = {
-  queued: '准备下载', downloading: '下载中', verifying: '校验 SHA-256', installing: '解包安装中',
+  queued: '准备下载', downloading: '下载中', verifying: '校验 SHA-256', converting: '转换中', installing: '解包安装中',
   done: '已完成', paused: '已暂停', error: '下载失败'
 };
 let state;
@@ -137,7 +137,7 @@ function duration(ms, round = Math.floor) {
 }
 
 function activeTransfers() {
-  return state.transfers.filter(entry => ['queued', 'downloading', 'verifying', 'installing'].includes(entry.phase));
+  return state.transfers.filter(entry => ['queued', 'downloading', 'verifying', 'installing', 'converting'].includes(entry.phase));
 }
 
 function runningService() {
@@ -188,6 +188,7 @@ function navigate(next) {
   if (!Object.hasOwn(views, next) || (['service', 'api'].includes(next) && !servicePageAvailable())
       || (next === 'docs' && !engineDocsAvailable())) return;
   view = next;
+  if (next === 'models') toolKey = '';
   for (const key of Object.keys(views)) $('view-' + key).hidden = key !== view;
   for (const element of document.querySelectorAll('#nav [data-view], #downloads-shortcut')) {
     const active = element.dataset.view === view;
@@ -205,7 +206,7 @@ function navigate(next) {
 function renderGlobal() {
   const [name, color] = phases[state.service.phase];
   setPill($('top-status'), name, color, true);
-  $('nav-count').textContent = state.settings.models.length;
+  $('nav-count').textContent = state.settings.models.length + Object.keys(state.settings.sources).length;
   $('app-version').textContent = 'v' + state.version;
   const serviceReady = servicePageAvailable();
   $('service-nav').hidden = !serviceReady;
@@ -304,9 +305,180 @@ function renderDashboard() {
   );
 }
 
+function sourceDialog(id) {
+  const source = state.settings.sources[id];
+  const type = $('source-type');
+  const gguf = source.format.startsWith('GGUF');
+  const { recipes,fields } = state.conversionOptions;
+  const choices = Object.entries(recipes).filter(([,r]) => (r.kind === 'gguf') === gguf).map(([key,r])=>[key,r.label]);
+  type.replaceChildren(new Option('未识别，请确认模型符合以下条件', ''), ...choices.map(([key,name]) => new Option(name,key)));
+  type.value = source.doc || '';
+  $('source-name').textContent = source.path + ' · ' + bytes(source.size);
+  $('source-files').textContent = source.inputs.map(f => f.absolute || f.path).join('\n');
+  const extra = $('source-extra');
+  const selected = () => Object.fromEntries([...extra.querySelectorAll('select')].map(s=>[s.name,s.value]));
+  type.onchange = () => {
+    const recipe = recipes[type.value];
+    extra.replaceChildren();
+    $('source-go').disabled = !recipe;
+    $('source-args').textContent = '';
+    if (!recipe) return;
+    const preview = () => {
+      const flags = [...recipe.flags];
+      for (const [key,value] of Object.entries(selected())) if (value !== 'skip') flags.push('--'+key);
+      $('source-args').textContent = ['--'+recipe.kind,gguf?source.inputs[0].path:source.dir,...flags,'--out',source.path+'.basalt'].join(' ');
+    };
+    for (const key of [...recipe.needs,...recipe.optional]) {
+      const required = recipe.needs.includes(key);
+      const automatic = (type.value===source.doc && source.attachments?.[key]) ||
+        (['mmproj','dspark'].includes(key) && source.inputs.find(f=>f.path.split('/').at(-1).toLowerCase().startsWith(key))?.path);
+      const label = el('label','',fields[key][0]+(required?' · 必填':' · 可选'));
+      const select = el('select');
+      select.name = key;
+      if (automatic) select.add(new Option(automatic,'auto'));
+      if (!required) select.add(new Option('不添加','skip'));
+      select.add(new Option('开始转换时选择…','pick'));
+      select.onchange = preview;
+      label.append(select);
+      extra.append(label);
+    }
+    preview();
+  };
+  type.onchange();
+  $('source-go').onclick = () => {
+    $('source-dialog').close();
+    void invoke('model:convert', id, type.value, selected());
+  };
+  $('source-dialog').showModal();
+}
+
+let toolKey = '';
+function renderTool() {
+  const tag = state.settings.activeTag;
+  const busy = state.converterStatus;
+  $('converter-download').disabled = !tag || Boolean(busy);
+  $('converter-files').disabled = !tag;
+  const key = JSON.stringify([tag,busy,state.converter]);
+  if (key === toolKey) return;
+  toolKey = key;
+  const badge = $('converter-badge');
+  const info = $('converter-status');
+  info.textContent = busy || (tag ? tag + ' · ' + (state.converter || '首次转换时自动下载当前引擎版本的官方转换工具。') : '请先启用引擎。');
+  badge.replaceChildren(pill(busy ? '处理中' : '正在检查…'));
+  if (busy) return;
+  api['model:converter-status']().then(([label,color,detail])=>{
+    if (key !== toolKey) return;
+    badge.replaceChildren(pill(label,color));
+    if (detail) info.textContent += ' · ' + detail;
+  }).catch(error=>{ if (key === toolKey) info.textContent = cleanError(error); });
+}
+
+$('converter-download').onclick = async () => {
+  $('converter-download').disabled = true;
+  try {
+    await api['model:converter-download']();
+    toast('转换脚本已下载并校验。');
+  } catch (error) { toast(cleanError(error),true); }
+  finally { toolKey = ''; renderTool(); }
+};
+
+$('converter-guide').onclick = () => {
+  const {recipes,fields} = state.conversionOptions;
+  const groups = new Map();
+  for (const [id,recipe] of Object.entries(recipes)) {
+    const [model,format] = recipe.label.split(' · ');
+    if (!groups.has(model)) groups.set(model,[]);
+    groups.get(model).push({...recipe,id,format});
+  }
+  const select = $('guide-model');
+  const list = $('guide-list');
+  const names = [...groups.keys()].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
+  select.replaceChildren(new Option('全部模型（' + names.length + '）',''), ...names.map(name=>new Option(name,name)));
+  const description = (key,id) => {
+    if (key === 'drafter') return id.startsWith('gemma4') ? '对应的 Assistant 目录' :
+      id === 'qwen38-27b' ? 'DFlash2 或 UBTree 目录' : 'DFlash2 目录';
+    if (key === 'mmproj') return 'mmproj 视觉投影文件（.gguf）';
+    const [label,ext] = fields[key];
+    return label + (ext ? '（.' + ext + '）' : '');
+  };
+  select.onchange = () => {
+    list.replaceChildren();
+    for (const name of select.value ? [select.value] : names) {
+      const section = el('section');
+      section.append(el('h3','',name));
+      for (const {id,format,kind,needs,optional} of groups.get(name)) {
+        const block = el('div','guide-recipe');
+        const inputs = kind === 'gguf' ? ['主模型 .gguf（含全部分片）'] :
+          ['config.json', '全部 .safetensors 权重及配套索引'];
+        if (kind === 'checkpoint' && !needs.includes('sections-from')) inputs.push('分词器文件');
+        if (id.startsWith('inkling') && kind === 'checkpoint') inputs.push('mtp.safetensors','hf_quant_config.json','聊天模板');
+        if (id==='ernie55') inputs.push('generation_config.json');
+        if (id==='qwen38-fn') inputs.push('FP4-Local 需保留 tensors/ 子目录');
+        block.append(pill(kind==='gguf'?'GGUF':kind==='exl3'?'EXL3':'Safetensors'), el('strong','',format));
+        const addLine = (title,items) => {
+          const line = el('p');
+          line.append(el('b','',title),el('span','',items.join('、')));
+          block.append(line);
+        };
+        addLine('必需', [...inputs,...needs.map(key=>description(key,id))]);
+        if (optional.length) addLine('可选',optional.map(key=>description(key,id)));
+        section.append(block);
+      }
+      list.append(section);
+    }
+    list.scrollTop = 0;
+  };
+  select.onchange();
+  $('guide-dialog').showModal();
+};
+
+$('converter-files').onclick = async () => {
+  const tag = state.settings.activeTag;
+  const home = 'https://github.com/jesdga95/basalt/tree/' + tag + '/tools/convert';
+  const list = $('converter-list');
+  const copy = $('converter-copy');
+  $('converter-home').textContent = home;
+  $('converter-home').onclick = () => invoke('docs:open-link',home);
+  $('converter-count').textContent = tag + ' · 正在读取清单…';
+  list.replaceChildren();
+  copy.disabled = true;
+  $('converter-dialog').showModal();
+  try {
+    const paths = await api['model:converter-files']();
+    if ($('converter-home').textContent !== home) return;
+    $('converter-count').textContent = tag + ' · ' + paths.length + ' 个文件';
+    const urls = paths.map(path=>'https://raw.githubusercontent.com/jesdga95/basalt/'+tag+'/'+path);
+    copy.disabled = false;
+    copy.onclick = async () => { await invoke('clipboard:write',urls.join('\n')); toast('已复制全部下载地址'); };
+    paths.forEach((path,i)=>{
+      const open = button(path,'ghost','arrow-square-out');
+      open.title = urls[i];
+      open.onclick = () => invoke('docs:open-link',urls[i]);
+      const one = button('复制','ghost','copy');
+      one.onclick = async () => { await invoke('clipboard:write',urls[i]); toast('已复制下载地址'); };
+      const line = el('div','actions');
+      line.append(open,one);
+      list.append(line);
+    });
+  } catch (error) { $('converter-count').textContent = cleanError(error); }
+};
+
 function renderModels() {
+  renderTool();
+  $('source-library').replaceChildren(...Object.entries(state.settings.sources).map(([id, source]) => {
+    const done = state.settings.models.some(m => m.id === 'converted-' + id && !m.missing);
+    const task = state.transfers.find(t => t.id === id);
+    const busy = task && !['done','paused','error'].includes(task.phase);
+    const entry = row({ name: source.path, glyph: 'files',
+      description: [source.format, bytes(source.size), source.inputs.length + ' 个文件', source.dir, task?.error].filter(Boolean).join(' · '),
+      children: [pill(done ? '已转换 · 原模型' : busy ? taskPhases[task.phase] : '未转换', done ? 'green' : 'amber'),
+        ...(!done ? [action('转换', 'ui:convert',id,{disabled:busy})] : []),
+        action(source.local ? '移除记录' : '删除原模型','model:discard',id,{kind:'ghost',disabled:busy})] });
+    return entry;
+  }));
   const { models, selectedModel: selected } = state.settings;
   const box = $('model-library');
+  if (!models.length && Object.keys(state.settings.sources).length) return box.replaceChildren();
   if (!models.length) {
     box.replaceChildren(empty('cube', '模型库为空', '导入已有的 .basalt 文件，或从 Hugging Face 下载模型。',
       action('导入本地模型', 'model:import', null, { icon: 'plus' }), route('浏览 Hugging Face', 'market', 'primary', 'compass')));
@@ -348,6 +520,7 @@ function renderReleases() {
       : '检查更新后可安装当前平台的发行包。');
   text.append(el('p', updateStatus.error ? 'error' : '', sub));
   summary.append(text);
+  if (settings.activeTag) summary.append(action('打开当前引擎目录','release:current-folder',null,{icon:'folder-open'}));
   if (latest) summary.append(pill(newer ? settings.activeTag ? '有可用更新' : '可安装' : '已是最新', 'green'));
   $('release-summary').replaceChildren(summary);
   $('check-button').disabled = updateStatus.checking;
@@ -367,9 +540,9 @@ function renderReleases() {
     else if (installed) {
       const removing = state.removingEngines.includes(item.tag);
       const inUse = state.service.active && state.service.tag === item.tag;
-      controls.push(action('启用', 'release:activate', item.tag, { disabled: runningService() || removing }),
+      controls.push(action(state.service.active ? '切换并重启' : '启用', 'release:activate', item.tag, { disabled: state.service.restarting || state.service.phase === 'stopping' || removing }),
         action(removing ? '正在移除…' : '移除', 'release:remove', item.tag, {
-          icon: 'trash', kind: 'ghost', disabled: removing || inUse || (task && !['done', 'error', 'paused'].includes(task.phase))
+          icon: 'trash', kind: 'ghost', disabled: state.service.restarting || removing || inUse || (task && !['done', 'error', 'paused'].includes(task.phase))
         }));
     }
     else controls.push(taskButton(task, 'release:install', item.tag) ||
@@ -405,7 +578,18 @@ function renderMarket() {
     heading.append(el('h2', '', market.repo), action('返回搜索', 'ui:market-back', null, { icon: 'arrow-left' }));
     const entries = market.items.map(file => {
       const task = state.transfers.find(entry => entry.id === file.id);
-      const installed = state.settings.models.some(model => model.id === file.id && !model.missing);
+      const installed = state.settings.models.some(model => model.id === (file.files ? 'converted-' + file.id : file.id) && !model.missing);
+      if (file.files) {
+        const ready = state.settings.sources[file.id];
+        const control = installed ? pill('已加入模型库','green') : ready ? route('查看原模型','models') :
+          taskButton(task,'market:download',file.id) || action('下载并转换','ui:download-convert',file.id,{kind:'primary'});
+        const entry = row({ name:file.path, glyph:'files', children:[...(!installed && !ready && (!task || task.phase === 'done') ? [action('仅下载','market:source-only',file.id,{kind:'ghost'})] : []),control],
+          description:[file.format,bytes(file.size),...state.conversionOptions.recipes[file.doc].needs.filter(k=>!file.files.some(path=>path.split('/').at(-1).toLowerCase().startsWith(k))).map(k=>'另需'+state.conversionOptions.fields[k][0]),task?.error || (!state.converter ? '首次转换自动获取官方脚本' : '')].filter(Boolean).join(' · ') });
+        const details = el('details');
+        details.append(el('summary','',file.files.length + ' 个输入文件'),el('pre','',file.files.join('\n')));
+        entry.querySelector('.row-text').append(details);
+        return entry;
+      }
       const control = installed ? pill('已加入模型库', 'green') : taskButton(task, 'market:download', file.id) ||
         action('下载', 'market:download', file.id, { icon: 'download-simple' });
       return row({
@@ -413,13 +597,16 @@ function renderMarket() {
         glyph: 'file-zip', children: [control]
       });
     });
-    box.replaceChildren(heading, ...(entries.length ? entries : [empty('file-magnifying-glass', '没有 .basalt 文件', '此仓库未提供适用于 Basalt 的模型包。')]));
+    box.replaceChildren(heading, ...(entries.length ? entries : [empty('file-magnifying-glass', '没有可直接使用或自动转换的模型', '请检查基础模型、权重格式及分片是否完整，也可以在模型库手动导入原模型。')]));
     return;
   }
   const items = market.items ?? [];
   box.replaceChildren(...(items.length ? items.map(model => row({
     name: model.id, description: [model.downloads != null ? Number(model.downloads).toLocaleString() + ' 次下载' : '', model.gated ? '需要授权' : ''].filter(Boolean).join(' · '),
-    glyph: 'cube', children: [action('查看文件', 'ui:market-files', model.id, { icon: 'caret-right' })]
+    glyph: 'cube', children: [
+      action('用浏览器打开', 'docs:open-link', 'https://huggingface.co/' + model.id, { kind: 'ghost', icon: 'arrow-square-out' }),
+      action('查看文件', 'ui:market-files', model.id, { icon: 'caret-right' })
+    ]
   })) : [empty('magnifying-glass', '没有找到仓库', '试试其他模型名称，或输入完整的作者/仓库名。')]));
 }
 
@@ -474,7 +661,7 @@ function renderTransfers() {
   const entries = [...state.transfers].reverse();
   $('transfer-list').replaceChildren(...(entries.length ? entries.map(entry => {
     const needsSource = entry.needsSource && entry.phase !== 'done';
-    const retry = needsSource ? route('查找模型', 'market', 'secondary', 'magnifying-glass')
+    const retry = entry.kind === 'local' && ['error','paused'].includes(entry.phase) ? route('重新配置','models') : needsSource ? route('查找模型', 'market', 'secondary', 'magnifying-glass')
       : taskButton(entry, entry.kind === 'release' ? 'release:install' : 'market:download', entry.tag || entry.id);
     const label = taskPhases[entry.phase];
     const amount = entry.bytes ? bytes(entry.bytes) : '0 B';
@@ -758,7 +945,14 @@ document.addEventListener('click', event => {
   if (target) navigate(target);
   if (close) $(close).close();
   if (!cmd) return;
-  if (cmd === 'ui:market-files') void showMarketFiles(value);
+  if (cmd === 'ui:download-convert') {
+    void (async () => {
+      if (!state.settings.activeTag) return toast('请先启用引擎，或选择仅下载。', true);
+      await invoke('market:download',value);
+    })();
+  }
+  else if (cmd === 'ui:convert') sourceDialog(value);
+  else if (cmd === 'ui:market-files') void showMarketFiles(value);
   else if (cmd === 'ui:market-back') void searchMarket(market.term || '');
   else void invoke(cmd, value);
 });
