@@ -15,6 +15,7 @@ const taskPhases = {
 let state;
 let view = 'dashboard';
 let testRunning = false;
+const testQueue = [];
 let testStats = {};
 let hasOutput = false;
 let streamingOutput = '';
@@ -702,21 +703,53 @@ function renderSettings() {
   $('model-path').textContent = settings.modelDir;
 }
 
+$('test-target').onchange = async event => {
+  const target = event.currentTarget;
+  target.disabled = true;
+  $('test-submit').disabled = true;
+  try {
+    await api['test:select-model'](target.value);
+    testStats = {};
+  } catch (error) { toast(cleanError(error),true); }
+  finally { if (view==='test') renderTest(); }
+};
+
 function renderTest() {
   const { service, settings } = state;
   const ready = service.reachable && ['running', 'loading'].includes(service.phase);
   $('test-open').disabled = !servicePageAvailable();
-  $('test-submit').disabled = !ready || testRunning || !harnessEditor?.current();
-  $('test-submit').hidden = testRunning;
+  $('test-submit').disabled = !ready || !harnessEditor?.current();
+  const busy = testRunning || testQueue.length > 0;
+  const label = $('test-send-label');
+  if (label.dataset.busy !== String(busy)) {
+    label.dataset.busy = String(busy);
+    label.textContent = busy ? '加入队列' : '发送';
+  }
+  $('test-resume').hidden = testRunning || !testQueue.length;
+  $('test-resume').disabled = !canSendNext();
   $('test-cancel').hidden = !testRunning;
-  $('test-prompt').readOnly = testRunning;
-  $('test-file-list').inert = testRunning;
-  const model = settings.models.find(item => item.id === service.modelId);
-  $('test-target').textContent = ready ? model?.name || service.modelName || '当前模型' : '服务尚未启动。';
-  $('test-target').title = ready ? service.url : '服务尚未就绪。请在工作台启动 Basalt。';
+  const choices = ready ? service.availableModels || [] : [];
+  const target = $('test-target');
+  const key = JSON.stringify([choices,service.switchingTo,ready]);
+  if (target.dataset.list !== key) {
+    target.dataset.list = key;
+    const labels = {loaded:'已加载',loading:'加载中',starting:'准备中',unloaded:'未加载',failed:'不可用'};
+    target.replaceChildren(...choices.map(item=>{
+      const status = service.switchingTo===item.id ? '切换中' : labels[item.status];
+      const option = new Option(item.id + (status ? ' · '+status : ''),item.id);
+      option.disabled = item.status==='failed';
+      option.title = item.error || item.id;
+      return option;
+    }));
+    if (!choices.length) target.add(new Option(service.active?'等待模型列表…':'服务尚未启动。',''));
+  }
+  target.value = ready ? service.switchingTo || service.testAlias || '' : '';
+  target.title = target.selectedOptions[0]?.textContent || '';
+  target.disabled = !ready || busy || Boolean(service.switchingTo) || choices.length<2;
+  if (!target.value || service.switchingTo) $('test-submit').disabled = true;
   renderReasoning(service);
   harnessEditor?.setDefaults(settings.harness, ready, $('test-effort-choices').children.length > 1);
-  harnessEditor?.lock(testRunning);
+  harnessEditor?.lock(busy);
   $('test-custom-effort').querySelector('input').disabled = testRunning || $('test-custom-effort').hidden;
   renderMetrics();
 }
@@ -736,7 +769,7 @@ let reasoningKey;
 function renderReasoning(service) {
   const profile = service.active && service.phase !== 'stopping' ? service.reasoning : null;
   const pending = service.active && !['stopping', 'error'].includes(service.phase) && !profile;
-  const key = JSON.stringify([service.modelId, pending, profile]);
+  const key = JSON.stringify([service.testAlias, pending, profile]);
   if (key === reasoningKey) return;
   reasoningKey = key;
   const select = $('test-effort');
@@ -795,7 +828,7 @@ function renderTestAttachments() {
 for (const picker of document.querySelectorAll('[data-test-attachment]')) {
   picker.addEventListener('click', () => {
     const extensions = state?.attachmentExtensions[picker.dataset.testAttachment];
-    if (!extensions || testRunning) return;
+    if (!extensions) return;
     const input = $('test-files');
     input.accept = extensions.join(',');
     $('test-attachment-menu').open = false;
@@ -841,7 +874,8 @@ function renderView() {
 function renderMetrics() {
   const time = value => value != null ? (value / 1000).toFixed(2) + ' s' : '—';
   const count = value => Number.isFinite(value) ? value.toLocaleString(document.documentElement.lang) : '—';
-  const contextLimit = testStats.contextLimit ?? (state?.service.active ? state.service.contextLimit : null);
+  const selected = state?.service.availableModels?.find(item=>item.id===state.service.testAlias);
+  const contextLimit = selected?.contextLength ?? testStats.contextLimit ?? (state?.service.active ? state.service.contextLimit : null);
   const context = contextLimit ? count(testStats.promptTokens) + ' / ' + count(contextLimit) : count(testStats.promptTokens);
   $('test-metrics').replaceChildren(...[
     ['上下文', context], ['生成速度', testStats.rate != null ? testStats.rate.toFixed(1) + ' tok/s' : '—'],
@@ -863,55 +897,121 @@ async function invoke(command, ...args) {
   catch (error) { toast(cleanError(error), true); }
 }
 
-async function runTest(form, regenerate) {
-  if (testRunning || !harnessEditor.current()) return;
+function renderQueue() {
+  $('test-queue').hidden = !testQueue.length;
+  $('test-pending').replaceChildren(...testQueue.map(({input, sent}, index) => {
+    const row = el('li');
+    const text = [input.prompt, ...sent.map(({file}) => file.name)].filter(Boolean).join(' · ');
+    const preview = el('span', '', (index + 1) + '. ' + text);
+    preview.title = text;
+    preview.setAttribute('data-no-translate', '');
+    const remove = button('移除');
+    remove.onclick = () => {
+      testQueue.splice(index, 1);
+      renderQueue();
+      renderTest();
+    };
+    row.append(preview, remove);
+    return row;
+  }));
+}
+
+function canSendNext() {
+  const next = testQueue[0]?.input;
+  const service = state.service;
+  return next && !testRunning && next.session === harnessEditor.current() &&
+    next.model === service.testAlias && service.reachable && !service.switchingTo &&
+    ['running', 'loading'].includes(service.phase);
+}
+
+function sendNext() {
+  if (!canSendNext()) return false;
+  const next = testQueue.shift();
+  renderQueue();
+  void sendTest($('test-form'), next);
+  return true;
+}
+
+$('test-resume').onclick = sendNext;
+
+function runTest(form, regenerate) {
+  if ((regenerate && (testRunning || testQueue.length)) || !harnessEditor.current()) return;
   const input = regenerate || readForm(form);
   if (!regenerate && !input.prompt.trim() && !testAttachments.length) {
     toast('请填写提示词或添加附件。');
     return;
   }
+  if (state.service.switchingTo || !$('test-target').value) return;
+  input.model = $('test-target').value;
   input.session = harnessEditor.current();
+  const sent = regenerate ? [] : testAttachments.splice(0);
+  if (!regenerate) {
+    form.elements.prompt.value = '';
+    renderTestAttachments();
+    form.elements.prompt.focus({ preventScroll: true });
+  }
+  const job = {input, sent, regenerate};
+  if (testRunning || testQueue.length) {
+    testQueue.push(job);
+    renderQueue();
+    return;
+  }
+  return sendTest(form, job);
+}
+
+async function sendTest(form, job) {
+  const {input, sent, regenerate} = job;
+  let completed = false;
+  const restore = (cancelled, message) => {
+    harnessEditor.restore(message);
+    if (regenerate || input.session !== harnessEditor.current()) return;
+    const hasDraft = form.elements.prompt.value || testAttachments.length;
+    if (cancelled && hasDraft) return;
+    if (hasDraft || (!cancelled && testQueue.length)) {
+      testQueue.unshift(job);
+      renderQueue();
+      return;
+    }
+    form.elements.prompt.value = input.prompt;
+    testAttachments.push(...sent);
+    renderTestAttachments();
+  };
   testRunning = true;
   testStats = {};
   hasOutput = false;
   streamingOutput = '';
   streamingReasoning = '';
-  harnessEditor.begin(regenerate?.turn);
+  harnessEditor.begin(regenerate?.turn, input, sent.map(({file}) => file.name));
   $('test-output').textContent = '';
   $('test-output').hidden = false;
   $('test-reasoning').hidden = true;
   $('test-reasoning').lastElementChild.textContent = '';
-  showTestPrompt(input.prompt, testAttachments.map(({ file }) => file.name));
+  showTestPrompt(input.prompt, sent.map(({ file }) => file.name));
   $('test-tool-trace').replaceChildren();
   $('test-context').hidden = true;
-  $('test-result-status').textContent = regenerate ? '正在重新生成…' : testAttachments.length ? '正在准备附件，等待模型响应…' : '等待模型响应…';
+  $('test-result-status').textContent = regenerate ? '正在重新生成…' : sent.length ? '正在准备附件，等待模型响应…' : '等待模型响应…';
   $('test-result-status').classList.remove('error');
   renderTest();
   if (regenerate) harnessEditor.scrollToLive();
   else harnessEditor.scrollToEnd();
   try {
-    const result = regenerate ? await api['test:regenerate'](input) : await api['test:run'](input, testAttachments.map(({ file }) => file));
+    const result = regenerate ? await api['test:regenerate'](input) : await api['test:run'](input, sent.map(({ file }) => file));
     if (result.cancelled) {
-      harnessEditor.restore();
+      restore(true, '请求已取消');
       $('test-result-status').textContent = '请求已取消';
     } else {
-      if (!regenerate) {
-        form.elements.prompt.value = '';
-        testAttachments.length = 0;
-        renderTestAttachments();
-      }
       harnessEditor.render(result.session, regenerate?.turn);
+      completed = true;
     }
   } catch (error) {
-    harnessEditor.restore();
+    restore(false, cleanError(error));
     $('test-result-status').textContent = cleanError(error);
     $('test-result-status').classList.add('error');
   } finally {
     testRunning = false;
     cancelAnimationFrame(streamFrame);
     streamFrame = 0;
-    renderTest();
-    if (view === 'test' && !regenerate) form.elements.prompt.focus({ preventScroll: true });
+    if (!completed || !sendNext()) renderTest();
   }
 }
 

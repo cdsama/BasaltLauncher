@@ -14,6 +14,8 @@ const interfaceMessages = new Map(`
 本地文件|Local file|ローカルファイル
 引擎版本|Engine releases|エンジンのバージョン
 引擎文档|Engine docs|エンジンドキュメント
+选择测试模型|Choose test model|テストモデルを選択
+等待模型列表…|Waiting for models…|モデル一覧を取得中…
 模型测试|Model test|モデルテスト
 新发现参数|New parameters|新しいパラメーター
 重新扫描参数|Rescan parameters|パラメーターを再スキャン
@@ -253,6 +255,26 @@ GPU 与自动调优|GPU and auto-tuning|GPU と自動調整
 选择技能|Choose skill|スキルを選択
 对话记录|Conversation history|会話履歴
 你|You|あなた
+轨迹|Trace|トレース
+用户消息|User message|ユーザーメッセージ
+未执行的调用|Skipped call|未実行の呼び出し
+工具调用|Tool call|ツール呼び出し
+执行结果|Execution result|実行結果
+上下文压缩|Context compression|コンテキスト圧縮
+API 请求体（历史已移除）|API request body (history removed)|API リクエスト本文（履歴削除済み）
+API 请求体|API request body|API リクエスト本文
+思考内容|Reasoning|思考内容
+仅返回工具调用|Tool calls only|ツール呼び出しのみ
+仅返回思考内容|Reasoning only|思考内容のみ
+返回了思考内容和工具调用|Reasoning and tool calls|思考内容とツール呼び出し
+历史记录缺少响应内容|Response unavailable in history|履歴に応答内容がありません
+流式响应（合并分片）|Streaming response (merged chunks)|ストリーム応答（結合済み）
+历史响应（根据记录还原）|Historical response (reconstructed)|履歴から復元した応答
+部分工具调用超限或格式异常，请查看调用记录。|Some calls exceeded limits or were malformed. Check the call details.|一部の呼び出しが制限超過または形式エラーです。
+API 请求概览|API request overview|API リクエスト概要
+请求已中断|Request interrupted|リクエスト中断
+当前会话暂无轨迹|No trace for this session yet|この会話のトレースはありません
+进行中…|In progress…|実行中…
 模型回复|Model reply|モデルの応答
 推理请求|Inference request|推論リクエスト
 提示词|Prompt|プロンプト
@@ -265,6 +287,8 @@ GPU 与自动调优|GPU and auto-tuning|GPU と自動調整
 选择工作区后可使用本地工具。|Choose a workspace to use local tools.|ワークスペースを選ぶとローカルツールを使えます。
 上下文|Context|コンテキスト
 发送|Send|送信
+加入队列|Queue|キューに追加
+继续发送队列|Resume queue|送信を再開
 请填写提示词或添加附件。|Enter a prompt or add an attachment.|プロンプトを入力するか、添付ファイルを追加してください。
 附件|Attachments|添付ファイル
 添加图片|Add image|画像を追加

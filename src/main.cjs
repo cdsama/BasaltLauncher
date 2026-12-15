@@ -883,9 +883,10 @@ async function fileKey(path) {
 }
 
 async function discoverReasoning(current, model) {
-  current.reasoningRequested = true;
-  const profile = await inspectReasoning(current, model).catch(() => ({ family: '', levels: [], note: '' }));
-  if (runtime !== current || current.controller.signal.aborted) return;
+  const alias = current.alias;
+  current.reasoningRequested = alias;
+  const profile = await inspectReasoning({...current}, model).catch(() => ({ family: '', levels: [], note: '' }));
+  if (runtime !== current || current.controller.signal.aborted || current.alias !== alias) return;
   current.reasoning = profile;
   setService({ reasoning: profile });
 }
@@ -941,6 +942,7 @@ function startService(plan) {
   const controller = new AbortController();
   const reasoning = model ? documentedReasoning(model.name, model.source) : null;
   const current = {
+    modelRevision:0, models, entries:config.models,
     configuredAlias: config.models[0]?.alias, lazy: config.server.lazy, controller, reasoning,
     contextSize: Math.min(config.engine['max-context'] || 8192,
       ...config.models.map(item => item['max-context'] || Infinity)),
@@ -992,8 +994,7 @@ function startService(plan) {
       });
       void engine.watchEngine(current, patch => {
         if (runtime !== current) return;
-        setService(patch);
-        if (patch.phase === 'running' && !current.reasoningRequested) void discoverReasoning(current, model || {});
+        updateTestModels(current,patch);
       });
       await processDone;
       if (!signal.aborted) throw new Error('Basalt 服务已退出，请查看运行日志。');
@@ -1233,6 +1234,43 @@ async function editTestSession(action, value) {
   return testSessions.update(action, value);
 }
 
+function updateTestModels(current,patch) {
+  const alias = patch.testAlias;
+  const row = patch.availableModels.find(item=>item.id===alias);
+  const index = current.entries.findIndex(item=>item.alias===alias || basename(item.model)===alias);
+  const model = current.models[index] || (current.models.length===1 ? current.models[0] : null) || {name:alias};
+  if (JSON.stringify(service.availableModels)===JSON.stringify(patch.availableModels)) delete patch.availableModels;
+  if (service.testAlias!==alias) {
+    current.reasoningRequested = '';
+    current.reasoning = alias ? documentedReasoning(alias,model.name,model.source) : null;
+    Object.assign(patch,{reasoning:current.reasoning,contextLimit:row?.contextLength || null});
+  }
+  setService(patch);
+  if (alias && patch.phase==='running' && current.reasoningRequested!==alias) void discoverReasoning(current,model);
+}
+
+async function switchTestModel(id) {
+  const current = runtime;
+  if (!current || !service.reachable || current.switchingTo || service.phase==='stopping' || activeTest)
+    throw new Error('请等待当前服务操作完成。');
+  const target = service.availableModels?.find(m=>m.id===id);
+  if (!target || target.status==='failed') throw new Error(target?.error || '模型不可用。');
+  if (current.loadedAlias===id) return;
+  current.switchingTo = id;
+  current.modelRevision++;
+  setService({switchingTo:id});
+  try {
+    const rows = await engine.loadModel(current,id);
+    if (runtime !== current || current.controller.signal.aborted) return;
+    current.alias = current.loadedAlias = id;
+    updateTestModels(current,{phase:'running',reachable:true,availableModels:rows,testAlias:id,loadedModel:id,detail:'',load:null});
+  } finally {
+    current.switchingTo = '';
+    current.modelRevision++;
+    if (runtime===current) setService({switchingTo:''});
+  }
+}
+
 async function testModel(input, filePaths = [], regenerate = false) {
   await testSessions.settle();
   if (!runtime || !service.reachable || !['running', 'loading'].includes(service.phase)) throw new Error('请等待 Basalt 服务就绪。');
@@ -1241,6 +1279,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
   if (!session || session.id !== input?.session) throw new Error('请重新选择测试会话。');
   const index = regenerate ? session.turns.findIndex(turn => turn.id === input.turn && !turn.userDeleted) : -1;
   if (regenerate && index < 0) throw new Error('原提示词已删除，无法重新生成。');
+  if (runtime.switchingTo || !runtime.alias || input.model !== runtime.alias) throw new Error('服务模型已变化，请确认当前模型后重新发送。');
   const original = regenerate ? session.turns[index] : input;
   const prompt = String(original.prompt ?? '').trim();
   let effort = String(original.effort ?? '');
@@ -1268,12 +1307,13 @@ async function testModel(input, filePaths = [], regenerate = false) {
   };
   try {
     const signal = AbortSignal.any([controller.signal, current.controller.signal, AbortSignal.timeout(900000)]);
-    const contextLimit = service.contextLimit || null;
+    const contextLimit = service.availableModels?.find(m=>m.id===current.alias)?.contextLength || service.contextLimit || null;
     const testRuntime = { ...current, contextSize: contextLimit ?? current.contextSize,
       apiHeaders: { ...current.apiHeaders, 'x-session-id': session.id } };
     const options = sessionHarnessSettings(settings.harness, session.options);
     const result = await runHarness(testRuntime, { prompt, effort, customEffort, filePaths }, options, context, {
       stream: engine.streamTest, run: engine.run, request, signal, approve: toolApproval, locale: settings.locale,
+      record: event => send('desktop:test-timeline', event),
       notify: event => send('desktop:test-tool', event), getAllowlist: () => settings.harness.autoAllowlist, emit: delta => {
         text.content += delta.content;
         text.reasoning += delta.reasoning;
@@ -1284,7 +1324,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
     const { toolCalls, ...turn } = result;
     const title = session.title || prompt.replace(/\s+/g, ' ').slice(0, 44) || basename(filePaths[0]);
     const completed = { ...turn, id: regenerate ? original.id : randomUUID(), prompt, effort, customEffort, contextLimit,
-      filePaths, files: filePaths.map(path => basename(path)), model: current.loadedAlias || current.alias };
+      filePaths, files: filePaths.map(path => basename(path)), model: testRuntime.alias };
     const next = { ...context, title };
     if (regenerate) {
       next.turns = [...session.turns];
@@ -1493,6 +1533,7 @@ function bindHandlers() {
     'test:sessions': testSessions.snapshot,
     'test:approval': answerToolApproval,
     'test:regenerate': input => testModel(input, [], true),
+    'test:select-model': switchTestModel,
     'test:run': testModel,
     'test:cancel': () => activeTest?.abort()
   };

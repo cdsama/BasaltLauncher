@@ -15,6 +15,7 @@
   <script src="launcher-update.js" defer></script>
   <script src="locales.js" defer></script>
   <script src="harness-markdown.js" defer></script>
+  <script src="timeline.js" defer></script>
   <script src="harness.js" defer></script>
   <script src="app.js" defer></script>
 </head>
@@ -326,8 +327,9 @@
         <div class="panel harness-chat">
           <header class="harness-header">
             <div class="harness-header-title">
-              <h2 id="test-target">服务尚未启动。</h2>
+              <select id="test-target" aria-label="选择测试模型" data-no-translate disabled><option>服务尚未启动。</option></select>
               <div class="actions">
+                <button id="test-timeline" type="button" class="button ghost"><i class="ph ph-path"></i> 轨迹</button>
                 <button class="icon-button" type="button" data-view="settings" aria-label="测试设置" title="测试设置"><i class="ph ph-gear"></i></button>
                 <button class="icon-button" type="button" data-view="service" id="test-open" aria-label="打开服务状态" title="打开服务状态" disabled><i class="ph ph-browser"></i></button>
               </div>
@@ -363,6 +365,10 @@
             </article>
           </div>
           <form id="test-form" class="harness-composer">
+            <div id="test-queue" hidden>
+              <button type="button" id="test-resume" class="button secondary" hidden>继续发送队列</button>
+              <ol id="test-pending" aria-live="polite"></ol>
+            </div>
             <label class="sr-only" for="test-prompt">提示词</label>
             <textarea id="test-prompt" name="prompt" maxlength="65000" rows="3" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
             <input type="file" id="test-files" multiple hidden>
@@ -405,7 +411,7 @@
                 <input name="customEffort" type="number" min="1" max="100" step="1" placeholder="1–100" required disabled>
               </label>
               <div class="harness-send">
-                <button type="submit" class="button primary" id="test-submit" disabled><i class="ph ph-paper-plane-right"></i> 发送</button>
+                <button type="submit" class="button primary" id="test-submit" disabled><i class="ph ph-paper-plane-right"></i> <span id="test-send-label">发送</span></button>
                 <button type="button" class="button secondary" id="test-cancel" data-cmd="test:cancel" hidden><i class="ph ph-stop"></i> 取消请求</button>
               </div>
             </div>
@@ -559,6 +565,10 @@
       <p id="engine-source-error" class="error" role="alert" hidden></p>
       <div class="form-footer"><button type="button" class="button ghost" data-close="engine-source-dialog">取消</button><button type="submit" class="button primary">加载引擎</button></div>
     </form>
+  </dialog>
+  <dialog id="timeline-dialog" aria-labelledby="timeline-title">
+    <div class="dialog-heading"><h2 id="timeline-title">轨迹</h2><button type="button" class="icon-button" data-close="timeline-dialog" aria-label="关闭"><i class="ph ph-x"></i></button></div>
+    <div id="timeline-list"></div>
   </dialog>
   <dialog id="token-dialog">
     <form id="token-form">

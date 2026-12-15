@@ -364,7 +364,8 @@ dialog.docs-explanation { position: fixed; inset: auto; width: min(580px, calc(1
 .harness-chat { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; background: #141922; }
 .harness-header { padding: 10px 14px 9px; border-bottom: 1px solid var(--line); background: var(--panel); border-radius: 11px 11px 0 0; }
 .harness-header-title { display: flex; justify-content: space-between; align-items: center; gap: 9px; }
-.harness-header-title h2 { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; }
+#test-target { min-width:0; max-width:calc(100% - 88px); width:auto; font-size:14px; font-weight:600; text-overflow:ellipsis; cursor:pointer; }
+#test-target:disabled { cursor:default; }
 .harness-header-title .actions { flex: none; gap: 3px; }
 .harness-header-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px; }
 .harness-header-meta p { font-size: 11px; overflow-wrap: anywhere; }
@@ -421,6 +422,10 @@ dialog.docs-explanation { position: fixed; inset: auto; width: min(580px, calc(1
 .harness-source-list li + li { margin-top: 8px; }
 .harness-composer { min-width: 0; margin: 0 12px 12px; padding: 9px 10px 7px; background: var(--panel);
   border-radius: 10px; border: 1px solid #394656; }
+#test-pending { margin: 0 0 5px; padding: 0; max-height: 100px; overflow: auto; }
+#test-pending li { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+#test-pending span { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#test-pending button, #test-resume { min-height: 26px; padding: 3px 8px; font-size: 12px; }
 .harness-composer:focus-within { border-color: #527165; }
 .harness-composer textarea { display: block; width: 100%; resize: vertical; max-height: 20vh; min-height: 54px; padding: 4px;
   border: 0; background: transparent; line-height: 1.5; }
@@ -566,3 +571,20 @@ dialog p { margin: 8px 0 14px; }
 #launch-preview p { margin-top:10px; white-space:pre-line; overflow-wrap:anywhere; line-height:1.6; font-size:13px; }
 #launch-preview pre { user-select:text; white-space:pre-wrap; overflow-wrap:anywhere; max-height:36vh; overflow:auto; padding:12px; background:var(--bg); font:13px/1.6 var(--mono); border-radius:8px; }
 .profile-target { display:flex; align-items:center; gap:10px; margin:8px 0; font-size:12px; }
+
+#test-timeline { font-size: 12px; min-height: 29px; padding: 4px 8px; }
+#timeline-dialog { width: min(810px, 90vw); }
+#timeline-list { max-height: 72vh; overflow: auto; margin-top: 12px; padding-right: 6px; }
+#timeline-list details { border-top: 1px solid var(--line); }
+#timeline-list summary { cursor: pointer; padding: 12px 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.timeline-step { position: relative; border-left: 1px solid var(--line); margin-left: 6px; padding: 0 0 14px 17px; }
+.timeline-step::before { content: ''; position: absolute; left: -4px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: #86dfbd; }
+.timeline-step.request::before { background: #8abaff; }
+.timeline-step.tool::before { background: #edbd78; }
+.timeline-step.failed::before { background: #ff8989; }
+.timeline-head { display: flex; align-items: baseline; gap: 9px; flex-wrap: wrap; font-size: 13px; overflow-wrap: anywhere; }
+.timeline-step pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; padding: 10px; background: #0003; border-radius: 6px; font: 12px/1.6 var(--mono); max-height: 260px; overflow: auto; }
+
+#timeline-list .timeline-response { margin: 0 0 14px 23px; border: 1px solid var(--line); border-radius: 6px; }
+#timeline-list .timeline-response summary { padding: 8px 10px; font-size: 12px; white-space: normal; }
+.timeline-response pre { margin: 0; padding: 10px; max-height: 320px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #0003; font: 12px/1.6 var(--mono); }

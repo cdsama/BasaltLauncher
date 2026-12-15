@@ -58,12 +58,17 @@ async function inspectAttachment(selectedPath) {
   return { path, name, kind, size: info.size, mime: documents[ext] };
 }
 
-async function buildTestBody(runtime, input, signal) {
-  const { history = [], continuation = [], tools } = input;
-  if (input.prepared) return encodeTestPayload(runtime, { ...input.prepared,
+function preparedPayload(input) {
+  const { continuation = [], tools } = input;
+  return { ...input.prepared,
     messages: [...input.prepared.messages, ...continuation], ...(tools ? {
       tools, ...(input.toolLimits?.maxToolReply === 1 ? { parallel_tool_calls: false } : {})
-    } : {}) });
+    } : {}) };
+}
+
+async function buildTestBody(runtime, input, signal) {
+  const { history = [], tools } = input;
+  if (input.prepared) return encodeTestPayload(runtime, preparedPayload(input));
   const { prompt, effort, customEffort, filePaths } = input;
   const reasoning = effortFields(effort, customEffort, runtime.reasoning);
   const attachments = [];
@@ -122,4 +127,4 @@ function encodeTestPayload(runtime, payload) {
   return body;
 }
 
-module.exports = { attachmentExtensions, buildTestBody, normalizeToolLimits };
+module.exports = { preparedPayload, attachmentExtensions, buildTestBody, normalizeToolLimits };

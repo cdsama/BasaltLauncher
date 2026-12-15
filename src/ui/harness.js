@@ -1,6 +1,7 @@
 function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCopy, onRegenerate }) {
   const get = suffix => document.getElementById('test-' + suffix);
   let snapshot;
+  const timeline = createTimeline(api, el, () => snapshot?.current);
   let editing = false;
   let running = false;
   let approval;
@@ -43,7 +44,7 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
     get('tools-workspace').hidden = workspace || mode === 'chat';
     get('tool-count').textContent = toolOptions.filter(input => input.checked && allows(input.dataset.toolOption)).length;
     for (const menu of menus) {
-      const usable = enabled && (menu.id !== 'test-tools-menu' || mode !== 'chat') && (menu.id !== 'test-effort-menu' || effortAvailable);
+      const usable = (enabled || (running && !editing && menu.id === 'test-attachment-menu')) && (menu.id !== 'test-tools-menu' || mode !== 'chat') && (menu.id !== 'test-effort-menu' || effortAvailable);
       menu.firstElementChild.setAttribute('aria-disabled', String(!usable));
       if (!usable) menu.open = false;
     }
@@ -212,6 +213,7 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
     const changed = snapshot?.current?.id !== next.current?.id;
     if (changed && snapshot?.current) drafts.set(snapshot.current.id, prompt.value);
     snapshot = next;
+    timeline.sync(changed);
     const current = next.current;
     if (changed) prompt.value = drafts.get(current.id) || '';
     const keepFocus = sessions.contains(document.activeElement);
@@ -328,6 +330,7 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
   });
 
   function showApproval(request) {
+    if (request) timeline.close();
     approval = request;
     get('approval').hidden = !request;
     get('tool-request').textContent = request ? request.name + ' · ' + request.value : '';
@@ -402,7 +405,7 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
   get('tool-add').addEventListener('click', () => answerApproval(true, true));
   get('tool-deny').addEventListener('click', () => answerApproval(false));
   api['on:test-approval'](showApproval);
-  api['on:test-tool'](tool => appendTrace(tool));
+  api['on:test-tool'](tool => { timeline.tool(tool); appendTrace(tool); });
   lock(false);
   return {
     current: () => snapshot?.current?.id,
@@ -411,13 +414,15 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
       textReady = ready;
       effortAvailable = effortReady;
     },
-    begin(regenerating) {
+    begin(regenerating, input, files) {
+      const original = regenerating && snapshot.current.turns.find(turn => turn.id === regenerating);
+      timeline.begin(input.model, original ? original.prompt : input.prompt, original ? original.files : files);
       renderHistory(snapshot.current.turns, regenerating);
       get('empty').hidden = true;
       get('live-user').hidden = Boolean(regenerating);
       live.hidden = false;
     },
-    restore() { render(snapshot); },
+    restore(message) { timeline.fail(message); render(snapshot); },
     scrollToLive() {
       live.scrollIntoView({ block: 'nearest', container: 'nearest' });
     },

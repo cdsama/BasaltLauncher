@@ -10,7 +10,7 @@ const actions = [
   'settings:save', 'settings:launcher', 'settings:startup', 'settings:proxy', 'settings:directory', 'settings:python', 'settings:diagnose', 'settings:locale', 'settings:harness',
   'settings:platforms', 'settings:config-docs', 'settings:api-docs', 'settings:data',
   'service:start', 'service:stop', 'service:restart', 'service:page-bounds', 'service:page-reload', 'service:open-browser',
-  'api:catalog', 'api:request', 'api:cancel', 'test:cancel', 'test:session', 'test:sessions', 'test:approval', 'test:regenerate',
+  'api:catalog', 'api:request', 'api:cancel', 'test:select-model', 'test:cancel', 'test:session', 'test:sessions', 'test:approval', 'test:regenerate',
   'launcher:project', 'launcher-update:info', 'launcher-update:check', 'launcher-update:download', 'launcher-update:stop-download',
   'launcher-update:releases', 'launcher-update:choose', 'launcher-update:cancel', 'launcher-update:apply'
 ];
@@ -19,7 +19,7 @@ const desktop = {};
 for (const action of actions) desktop[action] = (...args) => ipcRenderer.invoke(action, ...args);
 desktop['test:run'] = (input, files = []) => ipcRenderer.invoke('test:run', input, files.map(file => webUtils.getPathForFile(file)));
 desktop['launcher-update:drop'] = file => ipcRenderer.invoke('launcher-update:inspect', webUtils.getPathForFile(file));
-for (const event of ['state', 'log', 'log-reset', 'test-delta', 'test-tool', 'test-approval', 'service-page-status', 'api-event', 'docs-progress', 'launcher-update-progress']) {
+for (const event of ['state', 'log', 'log-reset', 'test-delta', 'test-timeline', 'test-tool', 'test-approval', 'service-page-status', 'api-event', 'docs-progress', 'launcher-update-progress']) {
   desktop['on:' + event] = callback => ipcRenderer.on('desktop:' + event, (_event, value) => callback(value));
 }
 contextBridge.exposeInMainWorld('desktop', desktop);

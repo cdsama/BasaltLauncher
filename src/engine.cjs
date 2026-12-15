@@ -153,7 +153,11 @@ async function apiJson(runtime, path, signal) {
   const response = await fetch(runtime.url + path, {
     headers: runtime.apiHeaders, signal: AbortSignal.any([signal, AbortSignal.timeout(2100)]), redirect: 'error'
   });
-  if (!response.ok && !(path === '/health' && response.status === 503)) throw new Error('HTTP ' + response.status);
+  if (!response.ok && !(path === '/health' && response.status === 503)) {
+    const error = new Error('HTTP ' + response.status);
+    error.status = response.status;
+    throw error;
+  }
   return response.json();
 }
 
@@ -167,39 +171,81 @@ async function readServiceMetrics(runtime) {
   return { vram, contextLimit };
 }
 
+async function modelList(runtime,signal) {
+  const result = await apiJson(runtime,'/models',signal).catch(error=>{
+    if (error.status !== 404) throw error;
+    return apiJson(runtime,'/v1/models',signal);
+  });
+  const rows = Array.isArray(result) ? result : result.data ?? result.models;
+  if (!Array.isArray(rows)) throw new Error('模型列表格式无效。');
+  return rows.filter(m=>typeof m?.id==='string' && m.id).map(m=>({
+    id:m.id, status:typeof m.status==='string' ? m.status : m.status?.value || '',
+    contextLength:Number.isSafeInteger(m.context_length) ? m.context_length : null,
+    error:String(m.status?.error || m.error?.message || m.error || '').slice(0,500)
+  }));
+}
+
+async function loadModel(runtime,id) {
+  const signal = AbortSignal.any([runtime.controller.signal,AbortSignal.timeout(900000)]);
+  const headers = {...runtime.apiHeaders,'Content-Type':'application/json'};
+  for (const path of ['/models/load','/v1/load']) {
+    const response = await fetch(runtime.url+path,{method:'POST',headers,body:JSON.stringify({model:id}),signal,redirect:'error'});
+    if (response.status===404 && path==='/models/load') continue;
+    const data = await response.json().catch(()=>null);
+    if (!response.ok || data?.error) throw new Error(String(data?.error?.message || data?.error || '加载模型失败 · HTTP '+response.status).slice(0,500));
+    break;
+  }
+  // Some servers acknowledge the swap before loading finishes.
+  while (true) {
+    const rows = await modelList(runtime,signal);
+    const target = rows.find(m=>m.id===id);
+    if (!target || target.status==='failed') throw new Error(target?.error || '模型不存在或加载失败。');
+    if (target.status==='loaded' || !target.status) return rows;
+    await delay(700,null,{signal});
+  }
+}
+
+function selectModel(models,health,runtime) {
+  const loaded = models.find(m=>m.id===health.model && m.status==='loaded') ||
+    models.find(m=>m.status==='loaded') ||
+    (health.loaded && !health.loading && models.find(m=>m.id===health.model || (!health.model && models.length===1)));
+  const model = loaded || models.find(m=>m.status==='loading') ||
+    models.find(m=>m.id===runtime.alias && m.status!=='failed') ||
+    models.find(m=>m.id===runtime.configuredAlias && m.status!=='failed') ||
+    models.find(m=>m.status!=='failed') || models[0];
+  return {model,loaded};
+}
+
 async function watchEngine(runtime, update) {
   const { signal } = runtime.controller;
   let misses = 0;
   while (!signal.aborted) {
     try {
-      const modelsResponse = await apiJson(runtime, '/v1/models', signal);
-      const models = modelsResponse.data ?? modelsResponse.models ?? [];
-      const statusOf = item => typeof item.status === 'string' ? item.status : item.status?.value;
-      const model = models.find(item => item.id === runtime.configuredAlias) || models[0];
-      if (!model) throw new Error('模型列表中没有当前模型。');
-      runtime.alias = model.id;
+      const revision = runtime.modelRevision;
+      const models = await modelList(runtime,signal);
       const health = await apiJson(runtime, '/health', signal).catch(() => ({}));
       signal.throwIfAborted();
-      const status = statusOf(model);
-      const ready = !['starting', 'failed', 'loading'].includes(status)
-        && (health.loaded !== false || runtime.lazy || status === 'loaded');
-      const healthyModel = health.loaded === true && !health.loading
-        ? models.find(item => item.id === health.model) || (!health.model && models.length === 1 ? model : null) : null;
-      const loaded = healthyModel || models.find(item => statusOf(item) === 'loaded');
-      runtime.loadedAlias = loaded?.id || '';
-      update({
-        phase: status === 'failed' ? 'error' : ready ? 'running' : 'loading',
-        reachable: true,
-        loadedModel: runtime.loadedAlias,
-        detail: status === 'failed' ? String(model.status?.error ?? model.error?.message ?? model.error ?? '模型检查失败，请查看日志。') : '',
-        load: Number.isFinite(health.load?.percent) ? health.load.percent : null
-      });
+      const {model,loaded} = selectModel(models,health,runtime);
+      if (!model) throw new Error('模型列表中没有当前模型。');
+      const status = model.status;
+      const ready = !['starting','failed','loading'].includes(status) &&
+        (health.loaded !== false || runtime.lazy || status === 'loaded');
+      if (revision === runtime.modelRevision && !runtime.switchingTo) {
+        runtime.alias = model.id;
+        runtime.loadedAlias = loaded?.id || '';
+        update({
+          phase: status === 'failed' ? 'error' : ready ? 'running' : 'loading',
+          reachable:true, availableModels:models, testAlias:model.id, loadedModel:runtime.loadedAlias,
+          detail:status==='failed' ? model.error || '模型检查失败，请查看日志。' : '',
+          load:Number.isFinite(health.load?.percent) ? health.load.percent : null
+        });
+      }
       misses = 0;
     } catch {
       if (signal.aborted) return;
-      if (++misses >= 3) {
+      if (!runtime.switchingTo && ++misses >= 3) {
         runtime.loadedAlias = '';
-        update({ phase: 'loading', loadedModel: '', detail: '正在等待 Basalt API 响应。', load: null });
+        update({ phase: 'loading', reachable:false, availableModels:[], testAlias:'', loadedModel: '', detail: '正在等待 Basalt API 响应。', load: null });
       }
     }
     await delay(1400, null, { signal }).catch(() => {});
@@ -215,6 +261,8 @@ async function streamTest(runtime, input, signal, emit) {
   let usage;
   let finish;
   const toolCalls = new Map();
+  const mergedDelta = {};
+  let choiceIndex;
   const { maxToolReply, maxToolArgKi } = normalizeToolLimits(input.toolLimits);
   const maxArgumentChars = maxToolArgKi * 1024;
   let omittedToolCalls = false;
@@ -233,6 +281,14 @@ async function streamTest(runtime, input, signal, emit) {
     if (data.error) throw new Error(data.error.message || String(data.error));
     const choice = data.choices?.[0];
     const delta = choice?.delta;
+    choiceIndex ??= choice?.index;
+    for (const key of ['role', 'content', 'reasoning_content', 'reasoning']) {
+      if (!delta || !Object.hasOwn(delta, key)) continue;
+      const part = delta[key];
+      if (typeof part === 'string' && key !== 'role') mergedDelta[key] = (mergedDelta[key] ?? '') + part;
+      else if (mergedDelta[key] == null) mergedDelta[key] = part;
+    }
+    if (Array.isArray(delta?.tool_calls)) mergedDelta.tool_calls = [];
     const content = delta?.content || '';
     const thought = delta?.reasoning_content || delta?.reasoning || '';
     const fragments = Array.isArray(delta?.tool_calls) ? delta.tool_calls : [];
@@ -274,6 +330,14 @@ async function streamTest(runtime, input, signal, emit) {
   }
   consume(buffer + decoder.decode());
   if (!output && !reasoning && !toolCalls.size && !omittedToolCalls) throw new Error('Basalt 完成了请求，但没有返回任何文本。');
+  // Keep the model's arguments and IDs before validation or generating fallback IDs.
+  if (mergedDelta.tool_calls) {
+    for (const [index, call] of toolCalls) {
+      mergedDelta.tool_calls.push({ index, id: call.id, type: call.type,
+        function: { name: call.function.name, arguments: call.problem ? '[omitted: argument limit]' : call.function.arguments } });
+    }
+  }
+  const mergedResponse = { choices: [{ index: choiceIndex, delta: mergedDelta, finish_reason: finish }], usage };
   const seenIds = new Set();
   const calls = [...toolCalls.values()].map(call => {
     if (!/^[\w-]+$/.test(call.id) || seenIds.has(call.id)) call.id = 'call_' + randomUUID();
@@ -294,7 +358,7 @@ async function streamTest(runtime, input, signal, emit) {
   });
   const ended = performance.now();
   return {
-    output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
+    mergedResponse, output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
     promptTokens: usage?.prompt_tokens ?? null, completionTokens: usage?.completion_tokens ?? null,
     rate: usage?.completion_tokens > 1 && ended > first ? (usage.completion_tokens - 1) * 1000 / (ended - first) : null
   };
@@ -302,5 +366,5 @@ async function streamTest(runtime, input, signal, emit) {
 
 module.exports = {
   isFile, run, terminate, executableIn, extractRelease,
-  findPython, preparePython, checkPort, watchEngine, readServiceMetrics, streamTest, engineEnvironment
+  findPython, preparePython, checkPort, modelList, loadModel, selectModel, watchEngine, readServiceMetrics, streamTest, engineEnvironment
 };
