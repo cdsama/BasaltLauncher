@@ -1,4 +1,4 @@
-function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCopy, onRegenerate }) {
+function createHarnessEditor({ api, el, active, onDelete, onSession, onError, onToolApproval, onCopy, onRegenerate }) {
   const get = suffix => document.getElementById('test-' + suffix);
   let snapshot;
   const timeline = createTimeline(api, el, () => snapshot?.current);
@@ -52,10 +52,12 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
 
   function lock(value) {
     running = value;
-    for (const key of ['new-session', 'workspace', 'workspace-clear', 'skill', 'skill-clear']) {
+    for (const key of ['workspace', 'workspace-clear', 'skill', 'skill-clear']) {
       get(key).disabled = running || editing || !snapshot?.current;
     }
-    for (const button of document.querySelectorAll('#test-session button, #test-history-turns [data-message-menu]')) button.disabled = running || editing;
+    get('new-session').disabled = editing || !!approval;
+    for (const button of sessions.querySelectorAll('[data-session]')) button.disabled = editing || !!approval;
+    for (const button of document.querySelectorAll('#test-session [data-delete-session], #test-history-turns [data-message-menu]')) button.disabled = running || editing;
     if ((running || editing) && messageMenu.matches(':popover-open')) messageMenu.hidePopover();
     updateControls();
   }
@@ -165,9 +167,29 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
     return button;
   }
 
+  let visible = 30;
+  function replyMetrics(turn) {
+    const metrics = el('dl', 'harness-metrics harness-reply-metrics');
+    const seconds = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(2) + ' s' : '—';
+    const rows = [
+      ['生成速度', Number.isFinite(turn.rate) ? turn.rate.toFixed(1) + ' tok/s' : '—'],
+      ['TTFT', seconds(turn.ttft)],
+      ['思考耗时', seconds(turn.thinkingDuration)],
+      ['总耗时', seconds(turn.duration)],
+      ['生成 Token', turn.completionTokens?.toLocaleString() ?? '—']
+    ];
+    for (const [label, value] of rows) {
+      const item = el('div');
+      item.append(el('dt', '', label), el('dd', '', value));
+      metrics.append(item);
+    }
+    return metrics;
+  }
+
   function renderHistory(turns, regenerating) {
     thread.append(live);
-    const rows = turns.map(turn => {
+    const start = Math.max(0, turns.length - visible);
+    const rows = turns.slice(start).map(turn => {
       const row = el('article', 'harness-turn');
       row.dataset.turn = turn.id;
       if (!turn.userDeleted) {
@@ -194,11 +216,24 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
           reply.append(details);
         }
         if (turn.output) reply.append(markdown(turn.output));
+        reply.append(replyMetrics(turn));
         row.append(reply);
       }
       return row;
     });
     history.replaceChildren(...rows);
+    if (start) {
+      const more = el('button', 'button ghost', '加载更早的消息');
+      more.type = 'button';
+      more.onclick = () => {
+        const height = thread.scrollHeight;
+        const top = thread.scrollTop;
+        visible += 30;
+        renderHistory(turns, regenerating);
+        thread.scrollTop = top + thread.scrollHeight - height;
+      };
+      history.prepend(more);
+    }
     if (regenerating) rows.find(row => row.dataset.turn === regenerating)?.after(live);
   }
 
@@ -213,7 +248,7 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
     const changed = snapshot?.current?.id !== next.current?.id;
     if (changed && snapshot?.current) drafts.set(snapshot.current.id, prompt.value);
     snapshot = next;
-    timeline.sync(changed);
+    timeline.sync(changed, active());
     const current = next.current;
     if (changed) prompt.value = drafts.get(current.id) || '';
     const keepFocus = sessions.contains(document.activeElement);
@@ -244,27 +279,29 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
       get(key + '-path').hidden = !current[key];
       get(key + '-clear').hidden = !current[key];
     }
+    if (changed) visible = 30;
     renderHistory(current.turns);
     get('empty').hidden = Boolean(current.turns.length);
     live.hidden = true;
-    onSession(current.turns.findLast(turn => !turn.assistantDeleted), changed);
+    onSession(current.turns.findLast(turn => !turn.assistantDeleted), changed, current.preferredModel);
     lock(running);
     if (revealTurn) [...history.children].find(row => row.dataset.turn === revealTurn)?.scrollIntoView({ block: 'nearest', container: 'nearest' });
     else if (changed || follow) scrollToEnd();
   }
 
   async function update(action, value) {
-    if (running || editing) return;
+    if (editing || (running && !['select','new'].includes(action))) return;
     editing = true;
-    lock(false);
+    lock(running);
     try {
       render(await api['test:session'](action, value));
-      if (action === 'delete') drafts.delete(value);
+      if (action === 'delete') { drafts.delete(value); onDelete(value); }
     }
     catch (error) { onError(error); }
     finally {
       editing = false;
-      lock(false);
+      lock(running);
+      if (approval && active() && active() !== snapshot.current.id && action !== 'select') void update('select', active());
       if (action === 'select' || action === 'delete') sessions.querySelector('[aria-current]')?.focus({ preventScroll: true });
       if (action === 'new' || action === 'branch-message') prompt.focus({ preventScroll: true });
     }
@@ -332,6 +369,8 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
   function showApproval(request) {
     if (request) timeline.close();
     approval = request;
+    lock(running);
+    if (request && active() && active() !== snapshot.current.id) void update('select', active());
     get('approval').hidden = !request;
     get('tool-request').textContent = request ? request.name + ' · ' + request.value : '';
     get('tool-reason').textContent = request?.reason || '';
@@ -423,6 +462,7 @@ function createHarnessEditor({ api, el, onSession, onError, onToolApproval, onCo
       live.hidden = false;
     },
     restore(message) { timeline.fail(message); render(snapshot); },
+    resetDrafts() { drafts.clear(); prompt.value = ''; },
     scrollToLive() {
       live.scrollIntoView({ block: 'nearest', container: 'nearest' });
     },

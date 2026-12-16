@@ -16,6 +16,8 @@ const { documentedReasoning, inspectReasoning } = require('./reasoning.cjs');
 const discovery = require('./parameter-discovery.cjs');
 const { groups: profileGroups } = require('./profile-options.cjs');
 const launch = require('./launch-profile.cjs');
+const tools8 = require('./engine-tools.cjs');
+const packs = require('./model-parts.cjs');
 const { proxyConfig, proxySettings } = require('./network.cjs');
 const { apiCatalog, routes, apiRequest, readApiResponse } = require('./service-api.cjs');
 const { launcherUpdater } = require('./launcher-update.cjs');
@@ -135,9 +137,12 @@ const conversion = require('./source-library.cjs').library({
 function snapshot() {
   const latest = releaseList[0] ?? null;
   const { serviceKeyId, ...publicSettings } = settings;
+  publicSettings.engineModern = tools8.modern(settings.activeTag);
   const documentation = documentedByRelease.get(settings.activeTag);
   return {
-    conversionOptions: { recipes: require('./recipes.cjs').recipes, fields: require('./recipes.cjs').fields },
+    conversionOptions: { recipes: Object.fromEntries(Object.entries(require('./recipes.cjs').recipes)
+      .filter(([id])=>id!==(publicSettings.engineModern?'deepseek-nv':'deepseek-native'))
+      .map(([id,r])=>[id,publicSettings.engineModern?r:{...r,label:r.label.replace('1017 / 1214','1017')}])), fields: require('./recipes.cjs').fields },
     converter: conversion.script(), converterStatus: conversion.status(), version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
     startup: { supportsStartAtLogin, startAtLogin },
     service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
@@ -498,8 +503,8 @@ async function load() {
   if (!settings.installed.includes(settings.activeTag)) settings.activeTag = settings.installed[0] || '';
   await releaseParameters(settings.activeTag);
   settings.models = await Promise.all(settings.models.map(async model => {
-    const info = await stat(model.path).catch(() => null);
-    return { ...model, missing: !info?.isFile(), size: info?.size ?? model.size };
+    try { return {...model,...await packs.inspect(model.path),missing:false}; }
+    catch (error) { return {...model, missing:true, partError:error.message}; }
   }));
 }
 
@@ -512,7 +517,7 @@ function getModel(id) {
 async function storeModel(model) {
   const existing = settings.models.find(entry => entry.id === model.id || samePath(entry.path, model.path));
   if (existing) {
-    Object.assign(existing, { missing: false, size: model.size, path: model.path });
+    Object.assign(existing, { missing: false, size: model.size, path: model.path, parts:model.parts,version:model.version,partError:null });
   } else {
     settings.models.push(model);
   }
@@ -702,7 +707,14 @@ async function installRelease(tag, source) {
     async action(signal, progress) {
       const destination = join(versionsDir, tag);
       if (!await engine.executableIn(destination)) {
-        await download(requestAsset, item, archive, { signal, progress });
+        let asset = item;
+        if (tools8.modern(tag)) {
+          const signed = await tools8.signedAsset(request,tag);
+          if (item.sha256 && item.sha256.toLowerCase() !== signed.sha256) throw new Error('发行包与官方签名不匹配。');
+          asset = { ...item, size:signed.size, sha256:signed.sha256 };
+          log('官方清单签名已验证 · CUDA ' + signed.cuda_version + ' · 最低驱动 ' + signed.minDriver + '\n');
+        }
+        await download(requestAsset, asset, archive, { signal, progress });
         const size = (await stat(archive)).size;
         progress('installing', size, size);
         await engine.extractRelease(archive, destination, signal, log);
@@ -770,7 +782,7 @@ async function importEngineSource({ mode, path, tag, checksum }) {
   const promise = (async () => {
     const source = await realpath(path);
     if (mode === 'folder') {
-      if (!await engine.executableIn(source)) throw new Error('所选目录缺少 bin/basalt 或 requirements.txt。');
+      if (!await engine.executableIn(source)) throw new Error('所选目录缺少 bin/basalt 或依赖清单。');
       controller.signal.throwIfAborted();
       settings.engineRoots[tag] = source;
     } else if (mode === 'archive') {
@@ -831,8 +843,9 @@ async function refreshServiceMetrics() {
   current.readingVram = true;
   try {
     const metrics = await engine.readServiceMetrics(current).catch(() => ({ vram: null, contextLimit: null }));
+    if (current.modern) metrics.prom = await tools8.prometheus(current).catch(()=>null);
     if (current === runtime && service.phase !== 'stopping' &&
-        (metrics.contextLimit !== service.contextLimit || JSON.stringify(metrics.vram) !== JSON.stringify(service.vram))) setService(metrics);
+        (JSON.stringify(metrics.prom)!==JSON.stringify(service.prom) || metrics.contextLimit !== service.contextLimit || JSON.stringify(metrics.vram) !== JSON.stringify(service.vram))) setService(metrics);
   } finally { current.readingVram = false; }
 }
 
@@ -843,13 +856,13 @@ function setService(patch) {
 }
 
 function servicePageUrl() {
-  return runtime && service.reachable && service.phase !== 'stopping' ? runtime.url : '';
+  return runtime && service.reachable && service.phase !== 'stopping' ? runtime.webUrl || runtime.url : '';
 }
 
 async function requestServiceApi(id, input) {
-  const route = routes.get(id);
+  const route = runtime?.apiRoutes?.get(id) || routes.get(id);
   if (!route) throw new Error('未知的服务接口。');
-  const url = servicePageUrl();
+  const url = servicePageUrl() && tools8.origin(runtime, route.path);
   if (!url) throw new Error('请先在工作台启动 Basalt，等待服务就绪。');
   if (apiRequests.has(id)) throw new Error('此接口已有请求在运行。');
   const current = runtime;
@@ -905,17 +918,20 @@ function prepareLaunch(tag = settings.activeTag, source = settings) {
     throw new Error('model-cache-mib 需要 Linux 和两个或更多模型。');
   }
   const scan = documentedByRelease.get(tag)?.scan;
-  const config = launch.compileConfig(profile, models,scan);
+  const config = tools8.adapt(launch.compileConfig(profile, models,scan), tag);
   const skipped = [...launch.unavailableKeys(profile,scan)].filter(k=>
     [profile.engine,profile.server,...models.map(m=>profile.models[m.id])].some(block=>block && Object.hasOwn(block,k)));
-  const listening = launch.listenSettings(profile);
+  const listening = launch.listenSettings(config);
+  const web = config.server['web-port'] ? launch.listenSettings({server:{host:config.server['web-host'],port:config.server['web-port']}}) : null;
+  if (web?.port === listening.port) throw new Error('web-port 不能与 port 相同。');
+  if (!web && config.server['web-host']) throw new Error('web-host 需要同时设置 web-port。');
   const keyPath = profile.cli['api-key-file'] ? resolve(dataDir, profile.cli['api-key-file']) : '';
   const key = serviceKey.key;
   if (keyPath && key) throw new Error('api-key 和 api-key-file 只能设置其中一项。');
   if (serviceKey.error && !keyPath) throw new Error('无法读取已保存的 api-key。请在启动配置中重新设置或清除。');
-  if (!listening.loopback && !keyPath && !key) throw new Error('对外监听需要设置 api-key 或 api-key-file。');
+  if ((!listening.loopback || web && !web.loopback) && !keyPath && !key) throw new Error('对外监听需要设置 api-key 或 api-key-file。');
   const pythonPath = profile.cli.python ? resolve(dataDir, profile.cli.python) : '';
-  return { tag, root, models, config, skipped, undocumented, listening, keyPath, key,
+  return { tag, root, models, config, skipped, undocumented, listening, web, keyPath, key,
     pythonPath, basePython: settings.pythonPath, resetTotals: profile.cli['totals-reset'] };
 }
 
@@ -942,18 +958,19 @@ function startService(plan) {
   const controller = new AbortController();
   const reasoning = model ? documentedReasoning(model.name, model.source) : null;
   const current = {
+    launchSnapshot:{tag,profile:settings.profile,selectedModel:settings.selectedModel},
     modelRevision:0, models, entries:config.models,
     configuredAlias: config.models[0]?.alias, lazy: config.server.lazy, controller, reasoning,
     contextSize: Math.min(config.engine['max-context'] || 8192,
       ...config.models.map(item => item['max-context'] || Infinity)),
     maxPayloadMiB: config.server['max-payload-mib'],
-    url: listening.url, modelIds: models.map(item => item.id)
+    instance:randomUUID(), modern:tools8.modern(tag), webUrl:plan.web?.url || listening.url, url: listening.url, modelIds: models.map(item => item.id)
   };
   runtime = current;
   logs = '';
   send('desktop:log-reset');
   service = {
-    phase: 'preparing', detail: '', url: current.url, tag, modelId: model?.id || '',
+    phase: 'preparing', detail: '', url: current.url, webUrl:current.webUrl, instance:current.instance, modern:current.modern, tag, modelId: model?.id || '',
     modelIds: current.modelIds, modelName: model?.name || '模拟服务',
     load: null, reachable: false, loadedModel: '', reasoning
   };
@@ -964,12 +981,15 @@ function startService(plan) {
       const executable = await engine.executableIn(root);
       if (!executable) throw new Error('引擎文件缺失，请重新安装该版本。');
       for (const item of models) {
+        const pack = await packs.inspect(item.path);
+        if (pack.version===3 && !tools8.modern(tag)) throw new Error('Basalt V3 模型需要 0.8.0 或更高版本引擎。');
         if (await engine.isFile(item.path)) continue;
         item.missing = true;
         await save();
         throw new Error('模型文件不存在：' + item.name);
       }
       await engine.checkPort(listening.host, listening.port);
+      if (plan.web) await engine.checkPort(plan.web.host,plan.web.port);
       if (pythonPath) await engine.findPython(pythonPath, signal);
       else await engine.preparePython(root, basePython, signal, log);
       if (documentedByRelease.get(tag)?.scan?.missing.includes('serve --help')) {
@@ -1073,8 +1093,15 @@ function downloadModel(id, offline = false, sourceOnly = false) {
   return startTransfer({
     id, label: name, kind: 'model', asset: file, destination: path,
     async action(signal, progress) {
-      await download(requestAsset, file, path, { signal, progress, headers: catalog.hfHeaders(token) });
-      await storeModel({ id, name, path, size: (await stat(path)).size, source: file.repo, managed: true, missing: false });
+      let offset = 0;
+      for (const [i, part] of (file.parts || [file]).entries()) {
+        await download(requestAsset, part, file.parts ? packs.partName(path,i+1) : path, { signal,
+          progress: (phase,n)=>progress(phase,offset+n,file.size), headers:catalog.hfHeaders(token) });
+        offset += part.size;
+      }
+      const pack = await packs.inspect(path);
+      if (file.parts && pack.parts.length !== file.parts.length) throw new Error('模型分片数与首片索引不一致。');
+      await storeModel({ id, name, ...pack, source: file.repo, managed: true, missing: false });
     }
   });
 }
@@ -1082,7 +1109,9 @@ function downloadModel(id, offline = false, sourceOnly = false) {
 async function listModelFiles(repo) {
   const files = await catalog.getModelFiles(request, repo, getHfToken());
   let recovered = false;
-  const listing = files.map(file => {
+  const current = tools8.modern(settings.activeTag);
+  const listing = files.filter(f => current ? f.doc !== 'deepseek-nv' :
+    f.doc !== 'deepseek-native' && !(f.doc === 'deepseek41' && f.path.includes('1214'))).map(file => {
     const id = modelKey(file);
     remoteFiles.set(id, file);
     const task = transfers.get(id);
@@ -1092,7 +1121,7 @@ async function listModelFiles(repo) {
       task.label = file.path.split('/').at(-1);
       recovered = true;
     }
-    return { id, path: file.path, size: file.size, sha256: file.sha256, format: file.format,
+    return { id, path: file.path, parts:file.parts?.length, size: file.size, sha256: file.sha256, format: file.format,
       files: file.inputs?.map(f => f.path), doc: file.doc };
   });
   if (recovered) {
@@ -1107,11 +1136,12 @@ async function importModels() {
     properties: ['openFile', 'multiSelections'], filters: [{ name: 'Basalt 模型', extensions: ['basalt'] }]
   });
   for (const selected of result.filePaths) {
-    const path = await realpath(selected);
+    const pack = await packs.inspect(await realpath(selected));
+    const {path} = pack;
     if (extname(selected).toLowerCase() !== '.basalt' || !await engine.isFile(path)) continue;
-    const name = basename(selected);
+    const name = basename(path);
     const id = createHash('sha256').update(path).digest('hex').slice(0, 24);
-    await storeModel({ id, name, path, size: (await stat(path)).size, managed: false, missing: false });
+    await storeModel({ id, name, ...pack, managed: false, missing: false });
   }
 }
 
@@ -1136,13 +1166,15 @@ async function importLaunchConfig() {
       throw new Error('配置中的模型路径必须指向 .basalt 文件。');
     }
     const { model, ...options } = entry;
-    const modelPath = resolve(dirname(path), model);
+    const originalPath = resolve(dirname(path), model);
+    const pack = await engine.isFile(originalPath) ? await packs.inspect(originalPath) : null;
+    const modelPath = pack?.path || originalPath;
     const existing = library.find(item => samePath(item.path, modelPath));
     const id = existing?.id || createHash('sha256').update(modelPath).digest('hex').slice(0, 24);
     if (ids.includes(id)) throw new Error('同一个模型文件在导入配置中重复。');
     if (!existing) {
       const info = await stat(modelPath).catch(() => null);
-      library.push({ id, name: basename(modelPath), path: modelPath, size: info?.size ?? 0,
+      library.push({ id, name: basename(modelPath), path: modelPath, size: info?.size ?? 0, ...pack,
         managed: false, missing: !info?.isFile() });
     }
     ids.push(id);
@@ -1168,12 +1200,15 @@ async function removeModel(id) {
   if (model.managed && await engine.isFile(model.path)) options.push('移到回收站');
   const { response } = await dialog.showMessageBox(window, {
     type: 'warning', buttons: options, defaultId: 0, cancelId: 0,
-    message: '移除 ' + model.name + '？',
+    message: '移除 ' + model.name + (model.parts?.length>1?'（全部 '+model.parts.length+' 个分片）':'') + '？',
     detail: model.managed ? '从模型库移除会保留磁盘文件。' : '磁盘上的原始文件会保留。'
   });
   if (!response) return;
   if (runtime?.modelIds.includes(id)) throw new Error('请先停止正在使用该模型的 Basalt 服务。');
-  if (response === 2) await shell.trashItem(model.path);
+  if (response === 2) {
+    const pack = await packs.inspect(model.path);
+    for (const part of pack.parts.length ? pack.parts : [model.path]) await shell.trashItem(part);
+  }
   settings.models = settings.models.filter(model => model.id !== id);
   delete settings.profile.models[id];
   settings.profile.extraModels = settings.profile.extraModels.filter(modelId => modelId !== id);
@@ -1221,7 +1256,7 @@ async function answerToolApproval({ id, approved, addToAllowlist }) {
 }
 
 async function editTestSession(action, value) {
-  if (activeTest) throw new Error('请先等待当前测试完成。');
+  if (activeTest && !['new', 'select'].includes(action)) throw new Error('请先等待当前测试完成。');
   if (action === 'workspace' || action === 'skill') {
     if (value === 'clear') return testSessions.update(action, '');
     const isWorkspace = action === 'workspace';
@@ -1235,10 +1270,15 @@ async function editTestSession(action, value) {
 }
 
 function updateTestModels(current,patch) {
+  if (patch.phase==='running' && current.launchSnapshot && patch.loadedModel) {
+    void profileHistory('save',current.launchSnapshot,true).catch(e=>log(e.message));
+    current.launchSnapshot = null;
+  }
   const alias = patch.testAlias;
   const row = patch.availableModels.find(item=>item.id===alias);
   const index = current.entries.findIndex(item=>item.alias===alias || basename(item.model)===alias);
   const model = current.models[index] || (current.models.length===1 ? current.models[0] : null) || {name:alias};
+  if (patch.queue && JSON.stringify(service.queue)===JSON.stringify(patch.queue)) delete patch.queue;
   if (JSON.stringify(service.availableModels)===JSON.stringify(patch.availableModels)) delete patch.availableModels;
   if (service.testAlias!==alias) {
     current.reasoningRequested = '';
@@ -1255,12 +1295,12 @@ async function switchTestModel(id) {
     throw new Error('请等待当前服务操作完成。');
   const target = service.availableModels?.find(m=>m.id===id);
   if (!target || target.status==='failed') throw new Error(target?.error || '模型不可用。');
-  if (current.loadedAlias===id) return;
+  if (current.loadedAlias===id && !target.asleep) return;
   current.switchingTo = id;
   current.modelRevision++;
   setService({switchingTo:id});
   try {
-    const rows = await engine.loadModel(current,id);
+    const rows = target.status==='loaded' && !target.asleep ? service.availableModels : await engine.loadModel(current,id);
     if (runtime !== current || current.controller.signal.aborted) return;
     current.alias = current.loadedAlias = id;
     updateTestModels(current,{phase:'running',reachable:true,availableModels:rows,testAlias:id,loadedModel:id,detail:'',load:null});
@@ -1332,8 +1372,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
       next.summary = '';
       next.summarized = 0;
     } else next.turns.push(completed);
-    if (next.turns.length > 80) { next.turns.shift(); next.summarized = Math.max(0, next.summarized - 1); }
-    return { ...turn, session: await testSessions.replace(next) };
+    return { session: await testSessions.replace(next) };
   } catch (error) {
     if (controller.signal.aborted || current.controller.signal.aborted) return { cancelled: true };
     if (error.name === 'TimeoutError') throw new Error('模型测试超时。');
@@ -1352,6 +1391,24 @@ async function saveLaunchProfile({ profile, selectedModel }) {
   Object.assign(settings, { profile: next, selectedModel: selectedModel || '' });
   await save();
   publish();
+}
+
+let historyWrite = Promise.resolve();
+function profileHistory(mode, value, automatic = false) {
+  const job = historyWrite.then(async () => {
+    const file = join(dataDir,'profile-history.json');
+    const items = await readFile(file,'utf8').then(JSON.parse).catch(e=>{if(e.code==='ENOENT') return []; throw e;});
+    if (mode==='save') {
+      const profile = launch.normalizeProfile(value.profile,settings.models.map(m=>m.id),documentedByRelease.get(settings.activeTag)?.scan);
+      if (automatic && items[0]?.tag===value.tag && items[0].selectedModel===value.selectedModel && JSON.stringify(items[0].profile)===JSON.stringify(profile)) return items;
+      items.unshift({time:Date.now(),tag:value.tag || settings.activeTag,profile,selectedModel:value.selectedModel,automatic});
+      items.length = Math.min(items.length,30);
+      await writeData(file,JSON.stringify(items));
+    }
+    return items;
+  });
+  historyWrite = job.catch(()=>{});
+  return job;
 }
 
 function bindHandlers() {
@@ -1403,6 +1460,7 @@ function bindHandlers() {
     'release:import': importEngineSource,
     'model:source': conversion.add,
     'model:convert': conversion.start,
+    'model:resplit': (id,gb) => conversion.resplit(getModel(id),gb),
     'model:converter-download': conversion.downloadTool,
     'model:converter-status': conversion.inspectTool,
     'model:converter-files': conversion.manualFiles,
@@ -1430,6 +1488,18 @@ function bindHandlers() {
       await saveDownloads();
       publish();
     },
+    'profile:inspect': async ({ action, draft, model, reclaim }) => {
+      const tag = settings.activeTag;
+      if (!tools8.modern(tag)) throw new Error('需要 0.8.0 或更高版本。');
+      const scan = documentedByRelease.get(tag)?.scan;
+      const profile = launch.normalizeProfile(draft.profile,settings.models.map(m=>m.id),scan);
+      const ids = [...new Set([draft.selectedModel, ...profile.extraModels].filter(Boolean))];
+      const config = ids.length ? launch.compileConfig(profile,ids.map(getModel),scan) : null;
+      if (!config && action !== 'doctor') throw new Error('请先选择模型。');
+      return tools8.inspect({root:engineRoot(tag),config,base:settings.pythonPath,custom:profile.cli.python,
+        folder:existsSync(settings.modelDir)?settings.modelDir:null,dir:dataDir,action,index:Math.max(0,ids.indexOf(model)),reclaim,log});
+    },
+    'profile:history': (mode,value) => profileHistory(mode,value),
     'profile:catalog': () => profileGroups,
     'profile:scan': rescanParameters,
     'profile:preview': async ({profile,selectedModel}) => {
@@ -1520,17 +1590,54 @@ function bindHandlers() {
       if (!restarting) return stopService();
     },
     'service:restart': restartService,
-    'service:page-bounds': bounds => serviceView?.place(servicePageUrl(), bounds, runtime?.apiHeaders),
+    'service:page-bounds': bounds => serviceView?.place(servicePageUrl(), bounds, runtime?.apiHeaders, runtime?.url),
     'service:page-reload': () => { if (servicePageUrl()) serviceView?.reload(); },
     'service:open-browser': () => {
       const url = servicePageUrl();
       if (url) return shell.openExternal(url);
     },
-    'api:catalog': () => apiCatalog,
+    'api:docs': page => {
+      if (!runtime || !['docs','redoc','openapi.json'].includes(page)) throw new Error('服务未启动');
+      return shell.openExternal(runtime.url+'/'+page);
+    },
+    'api:catalog': async () => {
+      const current = runtime;
+      if (!current || !service.reachable || !current.modern) return apiCatalog.map(g=>({...g,endpoints:g.endpoints.filter(e=>e.path!=='/v1/cache/clear')}));
+      try {
+        const response = await fetch(current.url+'/openapi.json',{headers:current.apiHeaders,redirect:'error',signal:AbortSignal.timeout(6000)});
+        if (!response.ok) return apiCatalog;
+        const groups = require('./service-api.cjs').fromOpenApi(await response.json());
+        current.apiRoutes = new Map(groups.flatMap(g=>g.endpoints.map(e=>[e.id,e])));
+        return groups;
+      } catch { return apiCatalog; }
+    },
     'api:request': requestServiceApi,
     'api:cancel': id => apiRequests.get(id)?.abort(),
     'test:session': editTestSession,
     'test:sessions': testSessions.snapshot,
+    'test:timeline': (session, turn) => testSessions.timeline(session, turn),
+    'test:storage': () => testSessions.info(),
+    'test:manage': async (action, value) => {
+      if (activeTest) throw new Error('请先等待当前测试完成。');
+      if (action !== 'preferences') {
+        const labels = { traces: '清空所有会话的轨迹及工具记录，保留聊天消息？', 'current-traces': '清空当前会话的轨迹及工具记录，保留聊天消息？',
+          clear: '删除所有会话、轨迹和待发送消息？迁移前的备份单独保留。', backup: '永久删除迁移前的原始会话备份？' };
+        if (!Object.hasOwn(labels, action)) throw new Error('未知操作');
+        const answer = await dialog.showMessageBox(window, { type: 'warning', message: labels[action],
+          buttons: ['取消', '确认删除'], defaultId: 0, cancelId: 0 });
+        if (!answer.response || activeTest) return null;
+      }
+      const result = await testSessions.manage(action, value);
+      if (action === 'clear') await writeData(join(dataDir, 'test-queue.json'), '[]');
+      return result;
+    },
+    'test:queues': async () => {
+      try {
+        const ids = new Set(testSessions.snapshot().sessions.map(s => s.id));
+        return JSON.parse(await readFile(join(dataDir, 'test-queue.json'), 'utf8')).filter(q => ids.has(q.input.session));
+      } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    },
+    'test:save-queues': jobs => writeData(join(dataDir, 'test-queue.json'), JSON.stringify(jobs)),
     'test:approval': answerToolApproval,
     'test:regenerate': input => testModel(input, [], true),
     'test:select-model': switchTestModel,

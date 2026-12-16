@@ -20,6 +20,10 @@ __pycache__/
 launcher.json
 basalt-config.json
 test-sessions.json
+test-sessions.json.d/
+test-queue.json
+test-queue.json.tmp
+profile-history.json
 transfers.json
 desktop-update-result.json
 .basalt-update-*/

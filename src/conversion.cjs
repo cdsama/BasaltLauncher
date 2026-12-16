@@ -50,6 +50,7 @@ function plans(files) {
     }
     if (has(/^config\.json$/) && (has(/^(tokenizer\.json|tiktoken\.model)$/) || recipes[checkpoint].needs.includes('sections-from')) && has(/\.safetensors$/)
       && (checkpoint !== 'inkling2' || (has(/^mtp\.safetensors$/) && has(/^hf_quant_config\.json$/) && has(/chat_template/)))
+      && (checkpoint !== 'deepseek-native' || ['tokenizer.json','tokenizer_config.json','model.safetensors.index.json','chat_template.jinja'].every(name=>inputs.some(f=>f.path===name)))
       && (checkpoint !== 'ernie55' || has(/^generation_config\.json$/)))
       add(checkpoint, repo.split('/')[1], inputs, recipes[checkpoint].label);
     return result;
@@ -106,8 +107,8 @@ async function validatePack(path) {
   try {
     const header = Buffer.alloc(16);
     await file.read(header);
-    if (header.toString('ascii', 0, 8) !== 'BASALTMF' || header.readUInt32LE(8) !== 2 ||
-        (await file.stat()).size <= 65536) throw new Error('输出不是有效的 Basalt v2 模型。');
+    if (header.toString('ascii', 0, 8) !== 'BASALTMF' || ![2,3].includes(header.readUInt32LE(8)) ||
+        (await file.stat()).size <= 65536) throw new Error('输出不是有效的 Basalt v2/v3 模型。');
   } finally { await file.close(); }
 }
 

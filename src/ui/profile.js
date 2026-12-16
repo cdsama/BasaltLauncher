@@ -23,7 +23,17 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
           type:'text',where:['不兼容'],description:'当前引擎不再列出此参数，保留设置但启动时跳过。',range:'未说明',defaultValue:'未说明'});
       }
     }
-    groups = [...builtIn];
+    const modern = snapshot?.settings.engineModern;
+    const modernOnly = new Set(['web-host','web-port','max-loaded-models','max-queue','queue-timeout','dmtp-weights']);
+    const visible = field => modern || !snapshot?.settings.activeTag || !modernOnly.has(field.key) ||
+      [draft?.profile.server,draft?.profile.engine,...Object.values(draft?.profile.models || {})].some(block=>block?.[field.key]!=null);
+    groups = builtIn.map(([id, title, kind, fields]) => [id, title, kind, fields.filter(visible).map(field => {
+      if (modern && field.key === 'kv-pool') return { ...field, type:'text', options:['true','full','32k','1M'], defaultValue:'true',
+        range:'true / full / N / Nk / NM',description:'true 动态分配，full 为每个槽保留全部上下文，也可指定池的最低 Token 容量。' };
+      if (modern && field.key === 'kv') return { ...field, options:field.options.filter(x=>x!=='q4_0'),
+        range:field.range.replace('q4_0 / ',''), description:field.description.replace('q4_0、','') };
+      return field;
+    })]);
     if (extra.length) groups.push(['discovered','新发现参数','engine',extra]);
     navigationStamp = null;
     if (active === 'discovered' && !extra.length) active = selectedPage = 'binding';
@@ -72,6 +82,10 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     revert.disabled = !dirty || locked;
     restart.disabled = locked || !snapshot?.settings.activeTag || snapshot.service.phase === 'stopping';
     restart.lastElementChild.textContent = snapshot?.service.restarting ? '正在重启…' : '重启服务';
+    for (const btn of document.querySelectorAll('[data-inspect]')) {
+      btn.hidden = !snapshot?.settings.engineModern;
+      btn.disabled = locked;
+    }
     content.inert = Boolean(locked);
   }
 
@@ -702,7 +716,6 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const menu = [];
     if (query) menu.push(tab('search', '搜索结果'));
     if (filter.checked) menu.push(tab('changed', '全部已修改'));
-    if (matching.has('discovered')) menu.push(tab('discovered','新发现参数'));
     const grouped = new Set(sections.flatMap(([, , keys]) => keys));
     grouped.add('discovered');
     for (const [id, title, keys] of [...sections, ['other', '其他', groups.filter(([id]) => !grouped.has(id)).map(([id]) => id)]]) {
@@ -712,6 +725,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const unmatched = category('unmatched', '未匹配分类', scopedGroups.filter(([key]) => !matching.has(key)));
     if (unmatched) menu.push(unmatched);
     if (!scope.value && !filter.checked && !query) menu.push(tab('json', '高级 JSON'));
+    if (matching.has('discovered')) menu.push(tab('discovered', '新发现参数'));
     navigation.replaceChildren(...menu);
   }
 
@@ -796,6 +810,99 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     update(await api.snapshot());
     toast('发现 ' + scan.items.length + ' 个未收录参数' + (scan.missing.length ? '，部分命令不可用' : ''));
   });
+  const panel = byId('engine-inspect');
+  const result = byId('inspect-content');
+  function show(title) {
+    byId('inspect-title').textContent = title;
+    result.replaceChildren();
+    if (!panel.open) panel.showModal();
+  }
+  function details(data, label = '查看 JSON') {
+    const wrap = el('details');
+    wrap.append(el('summary','',label),el('pre','',JSON.stringify(data,null,2)));
+    return wrap;
+  }
+  function line(label, value, action) {
+    const row = el('div','inspect-row');
+    row.append(el('strong','',label),el('span','',value));
+    if (action) row.append(action);
+    result.append(row);
+  }
+  byId('profile-history').onclick = () => void perform(async () => {
+    const items = await api['profile:history']('list');
+    show('配置快照');
+    const add = button('保存当前快照','primary');
+    add.onclick = () => void perform(async () => {
+      await api['profile:history']('save',draft);
+      panel.close();
+      toast('已保存');
+    });
+    result.append(add,el('p','','保留最近 30 份。恢复到编辑区后请检查并保存，密钥不包含在快照中。'));
+    for (const item of items) {
+      const restore = button('恢复到编辑区');
+      restore.onclick = () => {
+        if (changed() && !confirm('替换尚未保存的修改？')) return;
+        if (item.selectedModel && !snapshot.settings.models.some(m=>m.id===item.selectedModel)) return toast('原模型不在模型库中。',true);
+        draft = clone({selectedModel:item.selectedModel,profile:item.profile});
+        mergeCatalog();
+        fillScope();
+        render();
+        panel.close();
+      };
+      const model = snapshot.settings.models.find(m=>m.id===item.selectedModel);
+      line(item.tag || '—',new Date(item.time).toLocaleString()+' · '+(model?.name || '—')+(item.automatic?' · 启动成功':''),restore);
+      result.append(details(item.profile));
+    }
+  });
+  for (const btn of document.querySelectorAll('[data-inspect]')) btn.onclick = () => {
+    const action = btn.dataset.inspect;
+    const model = scope.value || draft.selectedModel;
+    const chosen = snapshot.settings.models.find(m=>m.id===model);
+    if (action==='plan' && (!model || model!==draft.selectedModel && !draft.profile.extraModels.includes(model)))
+      return toast('请在编辑范围中选择主模型或已启用的附加模型。',true);
+    show(btn.textContent);
+    const reclaim = el('input');
+    reclaim.placeholder = '可回收显存（可选） · GPU:MiB，例如 0:2048';
+    const run = () => void perform(async () => {
+      const wait = el('p','','正在检查…');
+      result.replaceChildren(wait);
+      let data;
+      try { data = await api['profile:inspect']({action,draft,model,reclaim:reclaim.value.trim()}); }
+      catch (error) { wait.textContent = cleanError(error); return; }
+      result.replaceChildren();
+      if (action==='plan') {
+        const again = button('重新规划');
+        again.onclick = run;
+        const actions = el('div','actions');
+        actions.append(reclaim,again);
+        result.append(actions);
+        const mem = data.memory;
+        const gb = bytes => Number.isFinite(bytes) ? (bytes/1073741824).toFixed(2)+' GiB' : '—';
+        line(chosen?.name || data.model, [mem?.verdict,mem?.why,data.warning,data.error,data.reason,data.memory_reason].filter(Boolean).join(' · ') || '此模型暂无完整规划');
+        if (data.skipped?.length) result.append(el('p','','以下参数未参与规划，结果仅供参考 · '+data.skipped.join(', ')));
+        for (const card of mem?.cards || []) line('GPU '+card.device,'可用 '+gb(card.free)+' · 权重 '+gb(card.weights)+' · KV '+gb(card.kv?.bytes)+' · 预计占用 '+gb(card.used));
+        if (mem) line('RAM',gb(mem.host?.total)+' / '+gb(mem.host?.available));
+        for (const [kv,limit] of Object.entries(mem?.largest_context || {})) {
+          const apply = button('应用纯显存上限');
+          apply.disabled = !(limit.fits>0);
+          apply.onclick = () => {
+            const block = scope.value ? (draft.profile.models[model] ??= {}) : draft.profile.engine;
+            block.kv = kv;
+            block['max-context'] = limit.fits;
+            render();
+            panel.close();
+            toast('已写入当前编辑范围，请检查并保存。');
+          };
+          line(kv,'可启动 '+limit.starts+' · 纯显存 '+limit.fits,apply);
+        }
+      } else {
+        result.append(pill(data.ok?'检查通过':'检查未通过',data.ok?'green':'red'));
+        for (const entry of data.checks || data.errors || []) line(entry.path || entry.id || '配置', [entry.status,entry.message].filter(Boolean).join(' · '));
+      }
+      result.append(details(data));
+    });
+    run();
+  };
   preview.onclick = () => void perform(async()=>{
     const plan = await api['profile:preview'](draft);
     const json = JSON.stringify(plan.config,null,2);

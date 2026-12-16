@@ -8,10 +8,13 @@ test('timeline follows model and tool order including messages and reasoning but
   const result = await runHarness({ alias: 'demo', apiHeaders: { Authorization: 'secret' } },
     { prompt: 'list', filePaths: [] }, harnessSettings({ permission: 'read' }), session, {
       signal: new AbortController().signal, notify() {}, record: event => events.push(event),
-      stream: async (_, input) => input.continuation.length ? { output: 'done', reasoning: 'final thought', completionTokens: 1 } : {
-        output: 'listing', reasoning: 'tool thought', toolCalls: [{ id: 'call1', function: { name: 'list_files', arguments: '{"path":"."}' } }]
+      stream: async (_, input) => input.continuation.length ? { output: 'done', reasoning: 'final thought', completionTokens: 3, duration: 130, ttft: 30, rate: 20, thinkingDuration: 12 } : {
+        output: 'listing', reasoning: 'tool thought', completionTokens: 5, duration: 110, ttft: 10, rate: 40, thinkingDuration: 20, toolCalls: [{ id: 'call1', function: { name: 'list_files', arguments: '{"path":"."}' } }]
       }
     });
+  assert.equal(result.rate, 30);
+  assert.equal(result.completionTokens, 8);
+  assert.equal(result.thinkingDuration, 32);
   assert.deepEqual(result.timeline, events);
   assert.deepEqual(events.map(e => e.type), ['request', 'response', 'tool', 'request', 'response']);
   assert.equal(events[1].calls[0].arguments, '{"path":"."}');
@@ -30,8 +33,12 @@ test('timeline follows model and tool order including messages and reasoning but
   assert.doesNotMatch(JSON.stringify(events), /secret/);
 });
 
-test('deleting an earlier message removes its copies from subsequent request snapshots', async () => {
-  const store = sessionStore(__filename + '.missing', async () => {});
+test('deleting an earlier message removes its copies from subsequent request snapshots', async t => {
+  const { mkdtemp, writeFile, rm } = require('node:fs/promises');
+  const path = require('node:path');
+  const dir = await mkdtemp(path.join(require('node:os').tmpdir(), 'basalt-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const store = sessionStore(path.join(dir, 'legacy.json'), writeFile);
   await store.load();
   const session = store.selected();
   await store.replace({ ...session, turns: [
@@ -44,7 +51,8 @@ test('deleting an earlier message removes its copies from subsequent request sna
   ] });
   const result = await store.update('delete-message', { session: session.id, turn: 'old', role: 'user' });
   assert.doesNotMatch(JSON.stringify(result), /removed message/);
-  const events = result.current.turns[1].timeline;
+  const events = await store.timeline(session.id, 'new');
+  assert.doesNotMatch(JSON.stringify(events), /removed message/);
   assert.equal(events[1].historyRemoved, true);
   assert.equal(events[1].addedMessages[0].content, 'next');
   assert.equal(events[2].reasoning, 'thought');

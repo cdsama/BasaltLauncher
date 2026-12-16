@@ -14,7 +14,14 @@ function createTimeline(api, el, current) {
       head.append(note);
     }
     row.append(head);
-    if (body) row.append(el('pre', '', body));
+    if (typeof body === 'function') {
+      const details = el('details');
+      details.append(el('summary', '', '查看请求 JSON'));
+      details.ontoggle = () => {
+        if (details.open && !details.querySelector('pre')) details.append(el('pre', '', body()));
+      };
+      row.append(details);
+    } else if (body) row.append(el('pre', '', body));
     parent.append(row);
   }
 
@@ -31,7 +38,10 @@ function createTimeline(api, el, current) {
       tool_calls: calls.length ? calls.map(call => ({ id: call.id, type: 'function',
         function: { name: call.name, arguments: call.arguments } })) : undefined
     }, finish_reason: event.finish }] };
-    box.append(heading, el('pre', '', JSON.stringify(payload, null, 2)));
+    box.append(heading);
+    box.ontoggle = () => {
+      if (box.open && !box.querySelector('pre')) box.append(el('pre', '', JSON.stringify(payload, null, 2)));
+    };
     if (event.omittedCalls || calls.some(call => call.truncated || call.problem)) box.append(el('small', '', '部分工具调用超限或格式异常，请查看调用记录。'));
     box.open = !output;
     group.append(box);
@@ -43,8 +53,8 @@ function createTimeline(api, el, current) {
     catch { return call.arguments; }
   }
 
-  function showTurn(group, turn) {
-    if (!turn.userDeleted) step(group, '用户消息', turn.model, [turn.prompt, ...(turn.files || [])].filter(Boolean).join('\n'));
+  function showTurn(group, turn, start = 0) {
+    if (!start && !turn.userDeleted) step(group, '用户消息', turn.model, [turn.prompt, ...(turn.files || [])].filter(Boolean).join('\n'));
     function toolResult(tool, time) {
       if (!tool) return;
       const details = [time, tool.name, tool.permission].filter(Boolean).join(' · ');
@@ -62,7 +72,8 @@ function createTimeline(api, el, current) {
     let schemas;
     let historyRemoved = false;
     const executed = new Set(turn.timeline?.filter(event => event.type === 'tool').map(event => event.id));
-    for (const event of turn.timeline || []) {
+    for (const [index, event] of (turn.timeline || []).entries()) {
+      if (index < start && event.type !== 'request') continue;
       const time = new Date(event.time).toLocaleTimeString();
       const stats = [time, event.finish, event.duration != null && Math.round(event.duration) + ' ms',
         event.promptTokens != null && '↑ ' + event.promptTokens, event.completionTokens != null && '↓ ' + event.completionTokens].filter(Boolean).join(' · ');
@@ -82,11 +93,12 @@ function createTimeline(api, el, current) {
           historyRemoved ||= event.historyRemoved;
           messages.push(...(event.addedMessages || []));
           if (Array.isArray(event.schemas)) schemas = event.schemas;
+          if (index < start) break;
           const payload = event.addedMessages
-            ? { ...event.parameters, messages, ...(event.schemas ? { tools: schemas } : {}) }
+            ? { ...event.parameters, messages: messages.slice(), ...(event.schemas ? { tools: schemas } : {}) }
             : { ...event.parameters, message_count: event.messages, tools: event.tools };
           step(group, historyRemoved ? 'API 请求体（历史已移除）' : event.addedMessages ? 'API 请求体' : 'API 请求概览', time + ' · POST /v1/chat/completions',
-            JSON.stringify(payload, null, 2), 'request');
+            () => JSON.stringify(payload, null, 2), 'request');
           break;
         }
         case 'response': {
@@ -112,12 +124,12 @@ function createTimeline(api, el, current) {
     }
     if (turn.contextStatus) step(group, turn.contextStatus);
     if (turn.error) step(group, '请求已中断', '', turn.error, 'failed');
-    if (turn === live) step(group, '进行中…');
+    if (turn === live) step(group, '进行中…', '', '', 'in-progress');
   }
 
   function render(reset = false) {
     if (!dialog.open) return;
-    const turns = [...(current()?.turns || []), interrupted, live].filter(Boolean);
+    const turns = [...(current()?.turns || []), interrupted, live?.session === current()?.id ? live : null].filter(Boolean);
     const opened = new Set([...list.querySelectorAll(':scope > details[open]')].map(node => node.dataset.id));
     const scroll = list.scrollTop;
     const follow = reset || list.scrollHeight - list.clientHeight - scroll < 32;
@@ -129,11 +141,21 @@ function createTimeline(api, el, current) {
       const title = el('summary', '', (index + 1) + ' · ' + (turn.prompt || turn.files?.join(', ') || turn.output || '…').slice(0, 90));
       title.setAttribute('data-no-translate', '');
       group.append(title);
-      const populate = () => { if (group.open && group.childElementCount === 1) showTurn(group, turn); };
+      const populate = async () => {
+        if (!group.open || group.dataset.loaded) return;
+        group.dataset.loaded = '1';
+        try {
+          const timeline = turn.traceFile ? await api['test:timeline'](current().id, turn.id) : turn.timeline;
+          if (!group.isConnected) return;
+          showTurn(group, turn.traceFile ? { ...turn, timeline } : turn);
+        } catch (error) {
+          group.append(el('p', '', error.message));
+        }
+      };
       group.ontoggle = populate;
       group.open = (!reset && opened.has(group.dataset.id)) || index === turns.length - 1;
-      populate();
       list.append(group);
+      void populate();
     });
     list.scrollTop = follow ? list.scrollHeight : scroll;
   }
@@ -146,19 +168,27 @@ function createTimeline(api, el, current) {
   api['on:test-timeline'](event => {
     if (!live) return;
     live.timeline.push(event);
-    render();
+    if (!dialog.open || current()?.id !== live.session) return;
+    const group = list.querySelector('[data-id="active"]');
+    if (!group?.dataset.loaded) return;
+    const follow = list.scrollHeight - list.clientHeight - list.scrollTop < 32;
+    group.querySelector('.in-progress')?.remove();
+    const start = live.timeline.length - 1;
+    if (!start) group.querySelector('.timeline-step')?.remove();
+    showTurn(group, live, start);
+    if (follow) list.scrollTop = list.scrollHeight;
   });
   return {
     close: () => dialog.close(),
     begin(model, prompt, files) {
       interrupted = null;
-      live = { model, prompt, files, timeline: [], trace: [] };
+      live = { session: current().id, model, prompt, files, timeline: [], trace: [] };
       render();
     },
     tool(tool) { live?.trace.push(tool); },
     fail(error) { if (live) interrupted = { ...live, error }; },
-    sync(changed) {
-      live = null;
+    sync(changed, active) {
+      if (!changed || !active) live = null;
       if (changed) interrupted = null;
       render(changed);
     }

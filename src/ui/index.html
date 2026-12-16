@@ -93,6 +93,10 @@
             <button class="icon-button card-arrow" data-view="settings" aria-label="硬件检测"><i class="ph ph-arrow-up-right"></i></button>
           </article>
         </div>
+        <section class="panel inset" id="running-models" hidden>
+          <div class="dialog-heading"><h2>模型与缓存</h2><button type="button" class="button secondary" id="clear-engine-cache">清理引擎缓存</button></div>
+          <p id="engine-metrics"></p><div id="running-list"></div>
+        </section>
         <div class="dashboard-grid">
           <article class="panel">
             <div class="panel-head"><div><h2>启动准备</h2><p>设置引擎、模型与运行环境。</p></div></div>
@@ -118,7 +122,8 @@
 
       <section id="view-api" class="view" hidden>
         <div class="page-head">
-          <div><h1>API</h1><p id="api-target"></p></div>
+          <div><h1>API</h1><p id="api-target"></p><small id="api-origin"></small></div>
+          <div class="actions" id="api-doc-buttons" hidden><button class="button secondary" data-api-doc="docs">Swagger UI</button><button class="button secondary" data-api-doc="redoc">ReDoc</button><button class="button secondary" data-api-doc="openapi.json">OpenAPI JSON</button></div>
           <button class="button secondary" data-cmd="settings:api-docs"><i class="ph ph-book-open"></i> 接口文档</button>
         </div>
         <div class="panel api-search">
@@ -293,7 +298,16 @@
           <div id="profile-navigation" class="panel profile-navigation" aria-label="参数分页"></div>
           <section id="profile-content" class="panel" aria-label="启动参数"><div class="empty">正在加载参数目录…</div></section>
         </div>
-        <div class="actions profile-bottom"><button class="button secondary" id="profile-preview"><i class="ph ph-terminal-window"></i>预览最终启动命令</button></div>
+        <div class="actions profile-bottom">
+          <button class="button secondary" id="profile-history">配置快照</button>
+          <button class="button secondary" data-inspect="doctor">环境诊断</button>
+          <button class="button secondary" data-inspect="check">检查配置</button>
+          <button class="button secondary" data-inspect="plan">显存规划</button>
+          <button class="button secondary" id="profile-preview"><i class="ph ph-terminal-window"></i>预览最终启动命令</button></div>
+        <dialog id="engine-inspect">
+          <div class="dialog-heading"><h2 id="inspect-title"></h2><button class="icon-button" data-close="engine-inspect" aria-label="关闭">×</button></div>
+          <div id="inspect-content"></div>
+        </dialog>
         <dialog id="launch-preview">
           <div class="dialog-heading"><h2>最终启动命令</h2><button class="icon-button" data-close="launch-preview" aria-label="关闭">×</button></div>
           <p id="preview-note"></p>
@@ -367,6 +381,8 @@
           <form id="test-form" class="harness-composer">
             <div id="test-queue" hidden>
               <button type="button" id="test-resume" class="button secondary" hidden>继续发送队列</button>
+              <button type="button" id="test-pause" class="button secondary" hidden>暂停队列</button>
+              <small id="queue-state"></small>
               <ol id="test-pending" aria-live="polite"></ol>
             </div>
             <label class="sr-only" for="test-prompt">提示词</label>
@@ -491,6 +507,19 @@
           <label class="switch-line"><input name="autoInstall" type="checkbox"><span>自动安装新版<small>服务空闲时下载最新版，并保留已安装的版本。</small></span></label>
           <button type="submit" class="button primary"><i class="ph ph-floppy-disk"></i> 保存设置</button>
         </form>
+        <form id="test-storage" class="panel inset settings-panel">
+          <div class="form-heading"><h2>会话与数据管理</h2><p id="storage-info"></p></div>
+          <label class="switch-line"><input type="checkbox" name="record"><span>保存新消息的轨迹和工具结果</span></label>
+          <label class="switch-line"><input type="checkbox" name="reasoning"><span>保存模型思考内容</span></label>
+          <label class="retention-row"><span>轨迹保留时间</span><select name="days"><option value="0">永久</option><option value="7">7 天</option><option value="30">30 天</option><option value="90">90 天</option></select></label>
+          <small>保留期限在启动时检查。清理轨迹会保留聊天正文和思考内容。旧版备份需单独删除。</small>
+          <div class="actions"><button class="button primary" type="submit">保存设置</button>
+            <button class="button secondary" type="button" data-cmd="settings:data">打开数据目录</button></div>
+          <div class="actions"><button class="button secondary" type="button" data-clean="current-traces">清理当前会话轨迹</button>
+            <button class="button secondary" type="button" data-clean="traces">清理全部轨迹</button>
+            <button class="button secondary" type="button" data-clean="clear">删除全部会话</button>
+            <button class="button secondary" type="button" data-clean="backup" hidden>删除旧版备份</button></div>
+        </form>
         <form id="proxy-form" class="panel inset settings-panel">
           <div class="form-heading"><h2>代理设置</h2><p>用于 Hugging Face 搜索、模型下载，以及 GitHub Releases 的更新查询和发行包下载。</p></div>
           <label>连接方式<select id="proxy-mode" name="mode"><option value="system">跟随系统或环境变量</option><option value="direct">直接连接</option><option value="custom">手动设置</option></select></label>
@@ -564,6 +593,22 @@
       <label id="engine-sha-field">SHA-256（可选）<input name="checksum" spellcheck="false" autocomplete="off" maxlength="64"></label>
       <p id="engine-source-error" class="error" role="alert" hidden></p>
       <div class="form-footer"><button type="button" class="button ghost" data-close="engine-source-dialog">取消</button><button type="submit" class="button primary">加载引擎</button></div>
+    </form>
+  </dialog>
+  <dialog id="resplit-dialog">
+    <form method="dialog">
+      <h2>拆分或合并模型</h2>
+      <p id="resplit-name"></p>
+      <label>每片大小上限（GB）<input id="resplit-limit" type="number" min="1" step="1" required value="480"></label>
+      <p>设置超过模型总大小的上限可合并分片。新文件保存在模型库的独立目录，保留原模型。</p>
+      <div class="form-footer"><button class="button ghost" value="cancel" formnovalidate>取消</button><button class="button primary" value="ok">生成新模型</button></div>
+    </form>
+  </dialog>
+  <dialog id="queue-edit" aria-labelledby="queue-title">
+    <form method="dialog" class="form-panel">
+      <h2 id="queue-title">编辑待发送消息</h2>
+      <textarea id="queue-text" rows="6" maxlength="65000" aria-labelledby="queue-title"></textarea>
+      <div class="form-footer"><button value="cancel" formnovalidate class="button ghost">取消</button><button class="button primary" value="save">保存</button></div>
     </form>
   </dialog>
   <dialog id="timeline-dialog" aria-labelledby="timeline-title">

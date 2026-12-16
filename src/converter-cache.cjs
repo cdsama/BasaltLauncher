@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const repo = 'jesdga95/basalt';
 const entry = 'tools/convert/convert.py';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
-const allowed = path => /^(?:tools\/(?:gguf_reader|gguf_writer|ggufq|model_file|tokenizer)\.py|tools\/convert\/(?:arch\/)?(?!test_|glm5next_tiny_pack|mtp_fetch|qwen4_expert_stats)\w+\.py|tools\/convert\/qwen4?-[\w.-]+\.txt|data\/draft-vocab\/qwen4-mtp\.txt)$/.test(path);
+const allowed = path => /^(?:tools\/(?:gguf_reader|gguf_writer|ggufq|model_file|resplit|tokenizer)\.py|tools\/convert\/(?:arch\/)?(?!test_|glm5next_tiny_pack|mtp_fetch|qwen4_expert_stats)\w+\.py|tools\/convert\/qwen4?-[\w.-]+\.txt|data\/draft-vocab\/qwen4-mtp\.txt)$/.test(path);
 
 async function get(request,url,signal) {
   for (let attempt=0; ; attempt++) {
@@ -126,6 +126,7 @@ async function validCache(folder,tag) {
   try {
     const previous = JSON.parse(await readFile(join(folder,manifest),'utf8'));
     if (previous.tag !== tag || !previous.hashes?.[entry]) return false;
+    if (require('./engine-tools.cjs').modern(tag) && !previous.hashes['tools/resplit.py']) return false;
     const entries = Object.entries(previous.hashes);
     const checks = await Promise.all(entries.map(async ([path,hash]) =>
       allowed(path) && digest(await readFile(join(folder,path))) === hash));

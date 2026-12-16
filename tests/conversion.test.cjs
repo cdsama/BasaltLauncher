@@ -75,11 +75,11 @@ test('manual mapping runs isolated argument list, registers output and keeps loc
   await validatePack(model.path);
 });
 
-test('every v0.7.3 model has a matching conversion plan and required companion flags',()=>{
+test('every registered model has a matching conversion plan and required companion flags',()=>{
   const {recipes,fields,checkpoints}=require('../src/recipes.cjs');
   for (const [repo,doc] of checkpoints) {
     const sample=files(['config.json','tokenizer.json','model.safetensors','mtp.safetensors',
-      'hf_quant_config.json','chat_template.jinja','generation_config.json']).map(f=>({...f,repo}));
+      'hf_quant_config.json','chat_template.jinja','generation_config.json','tokenizer_config.json','model.safetensors.index.json']).map(f=>({...f,repo}));
     assert.equal(plans(sample)[0]?.doc,doc,repo);
   }
   for (const doc of ['qwen38-fn','deepseek41','qwen38-27b','qwen4','qwen36-35b-a3b','hy4-q4',

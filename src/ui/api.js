@@ -104,6 +104,11 @@ function createApiEditor({ api, el, button, pill, copy, cleanError }) {
     card.headerDetails.hidden = true;
     card.headers = el('pre');
     card.headerDetails.append(el('summary', '', '响应头'), card.headers);
+    if (endpoint.schema) {
+      const schema = el('details','api-response-example');
+      schema.append(el('summary','','OpenAPI Schema'),el('pre','',formatted(endpoint.schema)));
+      result.append(schema);
+    }
     result.append(example, resultHeader, card.output, card.headerDetails);
     controls.append(request, result);
     card.box.append(controls);
@@ -203,7 +208,14 @@ function createApiEditor({ api, el, button, pill, copy, cleanError }) {
       enable(card);
     }
   });
-  void api['api:catalog']().then(groups => {
+  let generation;
+  function reload(key) {
+    generation = key;
+    void api['api:catalog']().then(groups => {
+    if (generation !== key) return;
+    cards.clear();
+    categories.replaceChildren();
+    byId('api-origin').textContent = groups.some(g=>g.endpoints.some(e=>e.schema)) ? 'OpenAPI 3.1 + 内置接口' : '内置接口';
     sections = groups.map(({ title, endpoints }) => {
       const select = button(title, 'ghost');
       select.dataset.apiCategory = title;
@@ -224,8 +236,12 @@ function createApiEditor({ api, el, button, pill, copy, cleanError }) {
     filter();
   }).catch(error => { catalog.replaceChildren(el('p', 'panel inset error', cleanError(error))); });
 
+  }
+  for (const button of document.querySelectorAll('[data-api-doc]')) button.onclick = () => api['api:docs'](button.dataset.apiDoc);
   return {
     update(service, ready) {
+      if (ready && generation !== (service.instance || service.url)) reload(service.instance || service.url);
+      byId('api-doc-buttons').hidden = !service.modern;
       available = ready;
       byId('api-target').textContent = ready ? service.url + ' · ' + service.tag
         : '可浏览接口。启动 Basalt 后即可发送请求。';

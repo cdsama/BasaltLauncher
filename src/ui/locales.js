@@ -255,6 +255,29 @@ GPU 与自动调优|GPU and auto-tuning|GPU と自動調整
 选择技能|Choose skill|スキルを選択
 对话记录|Conversation history|会話履歴
 你|You|あなた
+会话与数据管理|Sessions and data|会話とデータ管理
+保存新消息的轨迹和工具结果|Save traces and tool results for new messages|新しいメッセージのトレースとツール結果を保存
+保存模型思考内容|Save model reasoning|モデルの思考内容を保存
+轨迹保留时间|Trace retention|トレース保持期間
+永久|Forever|無期限
+7 天|7 days|7 日
+30 天|30 days|30 日
+90 天|90 days|90 日
+保留期限在启动时检查。清理轨迹会保留聊天正文和思考内容。旧版备份需单独删除。|Retention is checked at startup. Clearing traces keeps chat and reasoning. Delete the old backup separately.|起動時に保持期限を確認します。トレースを削除しても会話と思考内容は残ります。旧版のバックアップは個別に削除してください。
+打开数据目录|Open data folder|データフォルダーを開く
+清理当前会话轨迹|Clear current traces|現在の会話のトレースを削除
+清理全部轨迹|Clear all traces|全トレースを削除
+删除全部会话|Delete all sessions|全会話を削除
+删除旧版备份|Delete legacy backup|旧版バックアップを削除
+已保存|Saved|保存しました
+暂停队列|Pause queue|キューを一時停止
+其他会话正在生成|Another session is generating|別の会話で生成中
+上移|Move up|上に移動
+编辑|Edit|編集
+保存|Save|保存
+编辑待发送消息|Edit queued message|送信待ちメッセージを編集
+加载更早的消息|Load earlier messages|以前のメッセージを読み込む
+查看请求 JSON|View request JSON|リクエスト JSON を表示
 轨迹|Trace|トレース
 用户消息|User message|ユーザーメッセージ
 未执行的调用|Skipped call|未実行の呼び出し
@@ -327,6 +350,7 @@ XHigh 与 Max 等效。None 仍可能产生少量思考。|XHigh and Max are equ
 已使用最近的对话|Using recent conversation|直近の会話を使用しています
 压缩失败，已使用最近的对话|Summary failed. Using recent conversation.|要約に失敗したため、直近の会話を使用しています
 首 Token|First token|最初のトークン
+思考耗时|Thinking time|思考時間
 总耗时|Elapsed|経過時間
 生成 Token|Output tokens|出力トークン
 生成速度|Output speed|出力速度
@@ -518,6 +542,13 @@ function localizeInterfaceText(value) {
       if (label) return interfaceMessages.get(label)[index] + result;
       const hit = /^第 (\d+) 行$/.exec(part);
       if (hit) return index === 0 ? 'Line ' + hit[1] : hit[1] + ' 行目';
+      const sessions = /^(\d+) 个会话$/.exec(part);
+      if (sessions) return sessions[1] + (index === 0 ? ' sessions' : ' 件の会話');
+      const storage = /^(文件|其中轨迹|旧版备份|请切换到) (.+)$/.exec(part);
+      if (storage) {
+        const labels = { 文件: ['Files', 'ファイル'], 其中轨迹: ['Traces', 'トレース'], 旧版备份: ['Legacy backup', '旧版バックアップ'], 请切换到: ['Switch to', '切り替え先'] };
+        return labels[storage[1]][index] + ' ' + storage[2];
+      }
       const count = /^(\d+) (个|项)$/.exec(part);
       if (count) return index === 0 ? count[1] + ' items' : count[1] + ' 件';
       const matches = /^(\d+) 份文档$|^(\d+) 处匹配$/.exec(part);

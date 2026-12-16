@@ -1,0 +1,11 @@
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+assert.ok(process.versions.electron);
+const { verifyManifest } = require(join(process.argv[2], 'src', 'engine-tools.cjs'));
+const data = readFileSync(join(__dirname, 'fixtures', '080.json'));
+const signature = readFileSync(join(__dirname, 'fixtures', '080.sig'), 'utf8');
+assert.equal(verifyManifest(data, signature, 'v0.8.0').sha256, JSON.parse(data).assets.find(a => a.platform === 'windows-' + process.arch).sha256);
+data[1] ^= 1;
+assert.throws(() => verifyManifest(data, signature, 'v0.8.0'), /官方签名验证失败/);
+console.log('Electron', process.versions.electron, 'signature OK');

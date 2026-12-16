@@ -47,6 +47,14 @@ function normalizeHost(value) {
 function normalizeValue(key, raw, option = fields[key]) {
   if (!option) return raw;
   const fail = () => { throw new Error(key + ' 的取值无效。可用值或范围：' + option.range); };
+  if (key === 'kv-pool') {
+    const v = String(raw).trim();
+    if (['on','true'].includes(v)) return true;
+    if (['off','false'].includes(v)) return false;
+    if (v === 'full' || /^[1-9]\d*[kKmM]$/.test(v)) return v;
+    if (/^[1-9]\d*$/.test(v) && Number.isSafeInteger(+v)) return +v;
+    throw new Error('kv-pool 需要 on、full 或正整数 Token 数（如 32k）。');
+  }
   if (option.type === 'list') {
     if (!Array.isArray(raw) || !raw.length || raw.some(value => typeof value !== 'string' || !value.trim())) return fail();
     return raw.map(value => value.trim());
@@ -235,6 +243,13 @@ function listenSettings(profile) {
 
 function serveArgs(plan,configFile,liveKeyFile) {
   const args = ['serve','--config',configFile];
+  if (plan.config?.server?.['mock-engine'] && !plan.config.models.length) {
+    args.splice(1);
+    for (const [key,value] of Object.entries(plan.config.server)) {
+      if (typeof value === 'boolean') { if (value) args.push('--'+key); }
+      else for (const v of [].concat(value)) args.push('--'+key,String(v));
+    }
+  }
   if (plan.pythonPath) args.push('--python',plan.pythonPath);
   if (plan.resetTotals) args.push('--totals-reset');
   if (plan.keyPath || plan.key) args.push('--api-key-file',plan.keyPath || liveKeyFile);

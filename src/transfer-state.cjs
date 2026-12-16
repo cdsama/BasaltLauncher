@@ -71,6 +71,13 @@ async function restoreTransfer(record, { downloadsDir, installed, models }) {
     const location = source && modelAssetLocation(source.repo, source.revision, source.path);
     if (location && (modelKey(location) !== id || modelFilename(id, location.path) !== name)) return null;
     asset = savedAsset(location, source);
+    if (asset && Array.isArray(source.parts)) {
+      const parts = source.parts.map(f=>savedAsset(modelAssetLocation(source.repo,source.revision,f.path),f));
+      if (parts.includes(null)) return null;
+      const [pack] = require('./model-parts.cjs').group(parts);
+      if (!pack?.parts || pack.parts.length!==parts.length || pack.path!==asset.path) return null;
+      asset=pack;
+    }
     destination = record.destination;
     label = asset ? asset.path.split('/').at(-1) : name.slice(id.length + 1);
     finished = models.some(model => model.id === id && !model.missing);

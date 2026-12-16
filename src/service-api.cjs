@@ -95,6 +95,7 @@ const groups = [
     ] })
   ]],
   ['模型与服务控制', [
+    control('/v1/cache/clear', '清理所有已加载模型的引擎缓存', {}, [], { models: [] }),
     control('/v1/load', '加载指定模型', loadBody, [model], { status: 'loaded' }, ['/models/load']),
     control('/v1/unload', '卸载指定模型', loadBody, [model], { status: 'unloaded' }, ['/models/unload']),
     control('/load', '加载当前模型', {}, [], { status: 'loaded' }),
@@ -237,4 +238,49 @@ async function readApiResponse(request, signal, notify) {
   return { ...info, duration: Math.round(performance.now() - start), text, streaming, truncated };
 }
 
-module.exports = { apiCatalog, routes, apiRequest, readApiResponse };
+function fromOpenApi(doc) {
+  if (!doc?.openapi?.startsWith('3.') || !doc.paths) throw new Error('无效 OpenAPI 文档');
+  const groups = structuredClone(apiCatalog);
+  const lookup = new Map(groups.flatMap(g => g.endpoints.map(e=>[e.id,e])));
+  const extra = {title:'OpenAPI · 新接口',endpoints:[]};
+  const resolve = schema => {
+    const name = /^#\/components\/schemas\/([\w.-]+)$/.exec(schema?.$ref)?.[1];
+    return name && Object.hasOwn(doc.components?.schemas || {},name) ? doc.components.schemas[name] : schema || {};
+  };
+  const types = { string:'字符串', number:'数值', integer:'整数', boolean:'布尔', array:'数组', object:'对象' };
+  for (const [path,methods] of Object.entries(doc.paths)) {
+    if (!/^\/[a-zA-Z0-9_{}.-]+(?:\/[a-zA-Z0-9_{}.-]+)*$/.test(path) || path.split('/').some(p=>p==='..'||p==='.')) continue;
+    for (const method of ['GET','POST']) {
+      const op = methods[method.toLowerCase()];
+      if (!op) continue;
+      const id = method+' '+path;
+      const route = lookup.get(id) || {id,method,path,title:op.summary || path,changesState:method==='POST'};
+      const schema = resolve(op.requestBody?.content?.['application/json']?.schema);
+      route.schema = {request:schema,responses:op.responses};
+      route.example ??= op.responses?.['200'] || {};
+      if (!lookup.has(id)) extra.endpoints.push(route);
+      if (method==='POST') {
+        route.body ??= {};
+        if (['/sleep','/wake'].includes(path)) route.body = {model:alias};
+        const fields = route.parameters ||= [];
+        const existing = new Set(fields.flatMap(([names])=>names.split(' / ')));
+        for (const [key,field] of Object.entries(schema.properties || {})) {
+          if (existing.has(key) || !/^[a-zA-Z][\w-]*$/.test(key) || ['constructor','prototype'].includes(key)) continue;
+          const prop=resolve(field);
+          fields.push([key,(types[prop.type]||'JSON')+(schema.required?.includes(key)?' · 必填':''),
+            [prop.description,prop.enum?.join(' / '),prop.minimum!=null?'≥ '+prop.minimum:'',prop.maximum!=null?'≤ '+prop.maximum:''].filter(Boolean).join(' · ')]);
+        }
+      }
+      for (const param of op.parameters || []) {
+        if (param.in==='path' && /^\w+$/.test(param.name)) (route.pathParams ||= {})[param.name] ??= '';
+        if (param.in==='query' && !route.query?.some(([key])=>key===param.name))
+          (route.query ||= []).push([param.name,types[param.schema?.type] || 'JSON',param.description || '']);
+      }
+      if (path==='/v1/cache/clear') route.title='清理所有已加载模型的引擎缓存';
+    }
+  }
+  if (extra.endpoints.length) groups.push(extra);
+  return groups;
+}
+
+module.exports = { fromOpenApi, apiCatalog, routes, apiRequest, readApiResponse };

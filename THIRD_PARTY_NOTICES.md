@@ -7,6 +7,7 @@ Basalt Launcher is an independent community launcher. It uses the prebuilt Basal
 - [Basalt](https://github.com/jesdga95/basalt) · MIT. 引擎发行包内含其自身的许可证和第三方声明。
 - 界面、程序和托盘的图形图标取自 [Basalt 官方深色版标识](https://github.com/jesdga95/basalt/blob/main/assets/basalt-lockup-dark.png) 的六边形图案，参见 [上游许可证](https://github.com/jesdga95/basalt/blob/main/LICENSE)。
 - [Strata](https://github.com/Niko1221/Strata) · MIT. 桌面启动流程参考。
+- [blakejs](https://www.npmjs.com/package/blakejs) · MIT · Copyright (c) 2022 Blakejs contributors. 用于官方发行清单的 BLAKE2b 摘要。
 - [Hugging Face](https://huggingface.co/) · 模型由各仓库提供。模型和权重遵循其各自的许可及访问条件。
 
 ## 随应用分发 / Distributed with the app

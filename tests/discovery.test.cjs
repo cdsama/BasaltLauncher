@@ -45,8 +45,8 @@ test('dynamic values survive save, model overrides, downgrade and reselection',(
   assert.throws(()=>launch.normalizeProfile({...p,engine:{'new-filter':'bad'}},['a'],scan));
   assert.throws(()=>launch.normalizeProfile({...p,server:{'new-depth':1}},['a'],scan));
 });
-test('ten built-ins use the release scopes and validate values',()=>{
-  assert.equal(newKeys.size,10);
+test('versioned built-ins use the release scopes and validate values',()=>{
+  assert.ok(['web-host','web-port','kv-pool','max-queue','queue-timeout','max-loaded-models','dmtp-weights'].every(key=>fields[key]));
   assert.ok([...newKeys].every(key=>fields[key]));
   const p=launch.blankProfile();
   p.server={'health-loading':'503','thinking-temperature':'0.5'};

@@ -17,7 +17,7 @@ async function isFile(path) {
   }
 }
 
-function run(program, args, { cwd, log, signal, timeout, env, includeStderr = false, capture = Infinity } = {}) {
+function run(program, args, { cwd, log, signal, timeout, env, includeStderr = false, capture = Infinity, accepted = [0] } = {}) {
   signal?.throwIfAborted();
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -37,8 +37,9 @@ function run(program, args, { cwd, log, signal, timeout, env, includeStderr = fa
       signal?.removeEventListener('abort', abort);
       if (signal?.aborted) reject(signal.reason);
       else if (expired) reject(new Error(program + ' 执行超时。'));
-      else if (code === 0) resolve(includeStderr ? stdout + '\n' + stderr : stdout);
-      else reject(new Error((stderr || stdout).trim().slice(-1800) || program + ' 退出，状态 ' + (code ?? endingSignal)));
+      else if (accepted.includes(code)) resolve(includeStderr ? stdout + '\n' + stderr : stdout);
+      else reject(new Error((code===78 ? '引擎拒绝配置（78）。请在启动配置中运行检查配置和显存规划。\n' : '') +
+        ((stderr || stdout).trim().slice(-1800) || program + ' 退出，状态 ' + (code ?? endingSignal))));
     });
   });
 }
@@ -50,7 +51,7 @@ async function engineEnvironment() {
   const runtimePaths = [];
   for (const root of new Set(roots)) {
     for (const directory of [join(root, 'bin', 'x64'), join(root, 'bin')]) {
-      if (await isFile(join(directory, 'cublas64_13.dll'))) runtimePaths.push(directory);
+      if (await isFile(join(directory, 'cublas64_13.dll')) && await isFile(join(directory, 'cublasLt64_13.dll'))) runtimePaths.push(directory);
     }
   }
   if (!runtimePaths.length) return undefined;
@@ -79,9 +80,13 @@ async function terminate(child) {
   try { process.kill(-child.pid, 'SIGKILL'); } catch { /* The process group has exited. */ }
 }
 
+async function usesUv(root) {
+  return await isFile(join(root, 'uv.lock')) && await isFile(join(root, 'pyproject.toml'));
+}
+
 async function executableIn(root) {
   const executable = join(root, 'bin', binary);
-  return await isFile(executable) && await isFile(join(root, 'requirements.txt')) ? executable : null;
+  return await isFile(executable) && (await usesUv(root) || await isFile(join(root, 'requirements.txt'))) ? executable : null;
 }
 
 async function extractRelease(archive, destination, signal, log) {
@@ -106,7 +111,7 @@ async function extractRelease(archive, destination, signal, log) {
         }
       }
     }
-    if (!await executableIn(root)) throw new Error('发行包中缺少 bin/basalt 或 requirements.txt。');
+    if (!await executableIn(root)) throw new Error('发行包中缺少 bin/basalt 或依赖文件（uv.lock + pyproject.toml / requirements.txt）。');
     signal.throwIfAborted();
     await rename(root, destination);
     return join(destination, 'bin', binary);
@@ -131,6 +136,32 @@ async function preparePython(root, customPath, signal, log) {
   const environment = join(root, '.venv');
   const python = windows ? join(environment, 'Scripts', 'python.exe') : join(environment, 'bin', 'python');
   const ready = join(environment, '.basalt-desktop-ready');
+  if (await usesUv(root)) {
+    const { readFile } = require('node:fs/promises');
+    const digest = require('node:crypto').createHash('sha256').update(await readFile(join(root,'uv.lock')))
+      .update(await readFile(join(root,'pyproject.toml'))).update(customPath || '').digest('hex');
+    if (await isFile(python) && await readFile(ready,'utf8').catch(()=>'') === digest) return;
+    const local = join(root,'.launcher-uv',windows ? 'bin/uv.exe' : 'bin/uv');
+    const scripts = join(root,'.launcher-uv','Scripts','uv.exe');
+    const localUv = async () => await isFile(local) ? local : windows && await isFile(scripts) ? scripts : null;
+    let uv = await localUv() || 'uv';
+    const options = {cwd:root,signal,log,timeout:900000};
+    try { await run(uv,['--version'],{signal,timeout:10000}); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      const [program,prefix] = await findPython(customPath,signal);
+      log('正在为此引擎安装 uv…\n');
+      await run(program,[...prefix,'-m','pip','install','--target',join(root,'.launcher-uv'),'uv'],options);
+      uv = await localUv();
+      if (!uv) throw new Error('未找到 uv，请安装 uv 后重试。');
+    }
+    log('正在按 uv.lock 同步独立环境…\n');
+    await run(uv,['sync','--frozen',...(customPath ? ['--python',customPath] : [])],
+      {...options, env:{...process.env, UV_PROJECT_ENVIRONMENT:environment}});
+    if (!await isFile(python)) throw new Error('uv 未创建引擎 Python 环境。');
+    await writeFile(ready,digest);
+    return;
+  }
   if (await isFile(python) && await isFile(ready)) return;
   const [program, prefix] = await findPython(customPath, signal);
   log('正在初始化 Basalt 的 Python 环境…\n');
@@ -179,7 +210,7 @@ async function modelList(runtime,signal) {
   const rows = Array.isArray(result) ? result : result.data ?? result.models;
   if (!Array.isArray(rows)) throw new Error('模型列表格式无效。');
   return rows.filter(m=>typeof m?.id==='string' && m.id).map(m=>({
-    id:m.id, status:typeof m.status==='string' ? m.status : m.status?.value || '',
+    id:m.id, ...(m.asleep ? {asleep:true} : {}), ...(m.basalt?.gpu_ids ? {gpus:m.basalt.gpu_ids} : {}), status:typeof m.status==='string' ? m.status : m.status?.value || '',
     contextLength:Number.isSafeInteger(m.context_length) ? m.context_length : null,
     error:String(m.status?.error || m.error?.message || m.error || '').slice(0,500)
   }));
@@ -189,7 +220,7 @@ async function loadModel(runtime,id) {
   const signal = AbortSignal.any([runtime.controller.signal,AbortSignal.timeout(900000)]);
   const headers = {...runtime.apiHeaders,'Content-Type':'application/json'};
   for (const path of ['/models/load','/v1/load']) {
-    const response = await fetch(runtime.url+path,{method:'POST',headers,body:JSON.stringify({model:id}),signal,redirect:'error'});
+    const response = await fetch((runtime.webUrl || runtime.url)+path,{method:'POST',headers,body:JSON.stringify({model:id}),signal,redirect:'error'});
     if (response.status===404 && path==='/models/load') continue;
     const data = await response.json().catch(()=>null);
     if (!response.ok || data?.error) throw new Error(String(data?.error?.message || data?.error || '加载模型失败 · HTTP '+response.status).slice(0,500));
@@ -206,7 +237,7 @@ async function loadModel(runtime,id) {
 }
 
 function selectModel(models,health,runtime) {
-  const loaded = models.find(m=>m.id===health.model && m.status==='loaded') ||
+  const loaded = models.find(m=>m.id===runtime.alias && m.status==='loaded') || models.find(m=>m.id===health.model && m.status==='loaded') ||
     models.find(m=>m.status==='loaded') ||
     (health.loaded && !health.loading && models.find(m=>m.id===health.model || (!health.model && models.length===1)));
   const model = loaded || models.find(m=>m.status==='loading') ||
@@ -235,7 +266,7 @@ async function watchEngine(runtime, update) {
         runtime.loadedAlias = loaded?.id || '';
         update({
           phase: status === 'failed' ? 'error' : ready ? 'running' : 'loading',
-          reachable:true, availableModels:models, testAlias:model.id, loadedModel:runtime.loadedAlias,
+          ...(health.queue_limits ? {queue:health.queue_limits} : {}), reachable:true, availableModels:models, testAlias:model.id, loadedModel:runtime.loadedAlias,
           detail:status==='failed' ? model.error || '模型检查失败，请查看日志。' : '',
           load:Number.isFinite(health.load?.percent) ? health.load.percent : null
         });
@@ -256,6 +287,13 @@ async function streamTest(runtime, input, signal, emit) {
   const body = await buildTestBody(runtime, input, signal);
   const started = performance.now();
   let first = null;
+  let thinkingStart = null;
+  let thinkingDuration = 0;
+  function finishThinking(now) {
+    if (thinkingStart === null) return;
+    thinkingDuration += now - thinkingStart;
+    thinkingStart = null;
+  }
   let output = '';
   let reasoning = '';
   let usage;
@@ -269,7 +307,11 @@ async function streamTest(runtime, input, signal, emit) {
   const response = await fetch(runtime.url + '/v1/chat/completions', {
     method: 'POST', headers: { ...runtime.apiHeaders, 'Content-Type': 'application/json' }, signal, redirect: 'error', body
   });
-  if (!response.ok) throw new Error(('HTTP ' + response.status + ' · ' + await response.text()).slice(0, 900));
+  if (!response.ok) {
+    const retry = response.headers.get('retry-after');
+    const queue = response.status===429 ? '服务排队已满' : response.status===503 && retry ? '服务排队超时' : '';
+    throw new Error(['HTTP '+response.status,queue,retry && 'Retry-After '+retry,await response.text()].filter(Boolean).join(' · ').slice(0,900));
+  }
   if (!response.body) throw new Error('Basalt 未返回流式响应。');
   let buffer = '';
   const decoder = new TextDecoder();
@@ -311,8 +353,13 @@ async function streamTest(runtime, input, signal, emit) {
         item.function.arguments = '{}';
       } else item.function.arguments += nextArgs;
     }
+    if (content || thought || fragments.length || choice?.finish_reason) {
+      const now = performance.now();
+      if (content || thought || fragments.length) first ??= now;
+      if (thought) thinkingStart ??= now;
+      if (content || fragments.length || choice?.finish_reason) finishThinking(now);
+    }
     if (content || thought) {
-      first ??= performance.now();
       output += content;
       reasoning += thought;
       emit({ content, reasoning: thought, ttft: first - started });
@@ -357,8 +404,9 @@ async function streamTest(runtime, input, signal, emit) {
     return call;
   });
   const ended = performance.now();
+  finishThinking(ended);
   return {
-    mergedResponse, output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
+    thinkingDuration, mergedResponse, output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
     promptTokens: usage?.prompt_tokens ?? null, completionTokens: usage?.completion_tokens ?? null,
     rate: usage?.completion_tokens > 1 && ended > first ? (usage.completion_tokens - 1) * 1000 / (ended - first) : null
   };
@@ -366,5 +414,5 @@ async function streamTest(runtime, input, signal, emit) {
 
 module.exports = {
   isFile, run, terminate, executableIn, extractRelease,
-  findPython, preparePython, checkPort, modelList, loadModel, selectModel, watchEngine, readServiceMetrics, streamTest, engineEnvironment
+  usesUv, findPython, preparePython, checkPort, modelList, loadModel, selectModel, watchEngine, readServiceMetrics, streamTest, engineEnvironment
 };

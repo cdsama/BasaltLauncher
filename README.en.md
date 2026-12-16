@@ -11,11 +11,17 @@ The screenshots use sample settings, logs, and metrics. [Launch configuration an
 ## Quick start
 
 1. Download the Windows x64 ZIP, extract the full archive, and run `BasaltLauncher.exe`. [Latest release](https://github.com/cdsama/BasaltLauncher/releases/latest)
-2. Open **Engine releases** and install an engine release. The official Windows build requires a compatible NVIDIA Blackwell GPU, CUDA 13 runtime libraries, and Python 3.12+. The first launch installs the engine's Python dependencies. [Basalt platform requirements](https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives)
+2. Open **Engine releases** and install an engine release. The official Windows build requires a compatible NVIDIA Blackwell GPU, CUDA 13 runtime libraries, and Python 3.12+. Basalt 0.8.0 uses uv with the bundled lockfile. The launcher attempts to install uv via Python if missing. Older engines still use pip and requirements.txt. Launch settings include diagnostics, GPU planning and configuration snapshots. A separate web-port serves the dashboard while inference stays on the API port. [Basalt platform requirements](https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives)
 3. Download a `.basalt` model from **Hugging Face**, or import a local model into the model library and select it.
 4. Start the service from the dashboard. The default address is `127.0.0.1:8080`. Once the service is ready, open **Service status**, **API**, or **Model test**.
 
 Launch settings support per-model overrides and show where each value comes from. Model Test supports multiple chats, attachments, workspace tools, and streaming performance metrics. The engine documentation is searchable inside the app.
+
+## Session storage and queues
+
+Each session has a separate queue. Switching sessions keeps the running request alive. Only the selected session continues automatically when its model matches. Resume other queues manually. Queued messages and attachment paths survive a restart in a paused state. Drafts stay in memory.
+
+History loads 30 turns at a time. Model context limits still apply. On first upgrade, the launcher migrates conversations and traces to `test-sessions.json.d/` and keeps the original `test-sessions.json` as a separate backup. Settings lets you remove that backup, manage trace retention, and choose whether to save new traces and reasoning. Trace data may include file contents.
 
 ## Updates
 

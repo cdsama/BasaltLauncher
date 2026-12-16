@@ -36,6 +36,13 @@ try {
     afterCopy: [({ buildPath }) => writeFile(join(buildPath, 'release-notes.json'), JSON.stringify(notes, null, 2) + '\n')]
   });
   if (windows) {
+    // Test the crypto backend and dependencies inside the packaged Electron runtime.
+    const runtime = join(app, format.appName + '.exe');
+    const probe = await promisify(execFile)(runtime, [join(project,'tests','electron-signature.cjs'), join(app,'resources','app.asar')], {
+      windowsHide:true, timeout:20000, env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}
+    });
+    if (!probe.stdout.includes('signature OK')) throw new Error('Electron 发行签名验证未完成。');
+    console.log(probe.stdout.trim());
     const system = process.env.SystemRoot || 'C:\\Windows';
     const compiler = join(system, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe');
     try { await access(compiler); } catch { throw new Error('打包 Windows 更新组件需要 .NET Framework 4.x 的 csc.exe。'); }

@@ -115,28 +115,49 @@ async function releasePage(request, path) {
 }
 
 async function releasesFromPage(request) {
-  const [listing, latest] = await Promise.all([releasePage(request, ''), releasePage(request, '/latest')]);
   const tags = new Set();
-  const tagPattern = /\/releases\/tag\/(v?\d+\.\d+\.\d+)(?=["/?#]|$)/;
-  const latestHtml = await latest.text();
-  const canonical = /<link\b[^>]*rel="canonical"[^>]*href="([^"]+)"/i.exec(latestHtml)?.[1] ?? '';
-  const stableTag = tagPattern.exec(latest.url)?.[1] ?? tagPattern.exec(canonical)?.[1];
-  if (stableTag) tags.add(stableTag);
-  const html = await listing.text();
+  let html = '';
+  try { html = await (await releasePage(request, '')).text(); }
+  catch { /* The latest release can be reachable independently. */ }
   let start = 0;
-  for (const match of html.matchAll(/\/releases\/expanded_assets\/(v?\d+\.\d+\.\d+)"/g)) {
+  // Every card ends at its assets marker, including non-semver preview tags.
+  for (const match of html.matchAll(/\/releases\/expanded_assets\/([^"']+)["']/g)) {
     const card = html.slice(start, match.index);
     start = match.index + match[0].length;
-    if (!/Label--(?:warning|attention)[^>]*>\s*(?:Pre-release|Prerelease)/i.test(card) &&
-        (!stableTag || compareVersions(match[1], stableTag) <= 0)) tags.add(match[1]);
+    if (!versionParts(match[1]) || />\s*Pre-?release\s*<\/span>/i.test(card)) continue;
+    tags.add(match[1]);
   }
-  const results = await Promise.allSettled([...tags].slice(0, 10).map(tag => releaseFromPage(request, tag)));
+  if (!tags.size) {
+    const latest = await releasePage(request, '/latest');
+    const tagPattern = /\/releases\/tag\/(v?\d+\.\d+\.\d+)(?=["/?#]|$)/;
+    const canonical = /<link\b[^>]*rel="canonical"[^>]*href="([^"]+)"/i.exec(await latest.text())?.[1] ?? '';
+    const tag = tagPattern.exec(latest.url)?.[1] ?? tagPattern.exec(canonical)?.[1];
+    if (tag) tags.add(tag);
+  }
+  const ordered = [...tags].sort((a,b)=>compareVersions(b,a)).slice(0,10);
+  const results = await Promise.allSettled(ordered.map(tag => releaseFromPage(request, tag)));
+  if (results[0]?.status==='rejected') throw new Error(ordered[0]+' 发行包检查失败 · '+results[0].reason.message);
   const releases = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
   if (!releases.length) throw new Error('GitHub Releases 中没有找到带 SHA-256 的当前平台发行包。');
   return releases.sort((a, b) => compareVersions(b.tag, a.tag));
 }
 
 async function releaseFromPage(request, tag) {
+  if (compareVersions(tag,'v0.8.0')>=0) {
+    try {
+      const {size,sha256} = await require('./engine-tools.cjs').signedAsset(request,tag);
+      return {...releaseAssetLocation(tag),size,sha256,notes:''};
+    } catch (err) {
+      // Installation independently enforces the official signature.
+      const asset = await expandedAsset(request,tag).catch(()=>null);
+      if (!asset) throw err;
+      return asset;
+    }
+  }
+  return expandedAsset(request,tag);
+}
+
+async function expandedAsset(request, tag) {
   const location = releaseAssetLocation(tag);
   const assets = await (await releasePage(request, '/expanded_assets/' + tag)).text();
   const expectedPath = new URL(location.url).pathname;
@@ -212,7 +233,7 @@ async function getModelFiles(request, repo, token) {
     const nextUrl = next ? new URL(next, url) : null;
     url = nextUrl?.origin === HF && nextUrl.pathname.startsWith('/api/models/') ? nextUrl.href : null;
   }
-  return [...files.filter(f => validPack(f.path)).sort((a,b) => a.path.localeCompare(b.path)), ...require('./conversion.cjs').plans(files)];
+  return [...require('./model-parts.cjs').group(files.filter(f => validPack(f.path))).sort((a,b) => a.path.localeCompare(b.path)), ...require('./conversion.cjs').plans(files)];
 }
 
 module.exports = {

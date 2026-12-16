@@ -15,7 +15,19 @@ const taskPhases = {
 let state;
 let view = 'dashboard';
 let testRunning = false;
-const testQueue = [];
+const queues = new Map();
+const paused = new Set();
+const attachmentDrafts = new Map();
+let testQueue = [];
+let selectedSession;
+let activeSession;
+function saveQueues() {
+  void api['test:save-queues']([...queues.values()].flat()).catch(error => toast(cleanError(error), true));
+}
+function queueFor(id) {
+  if (!queues.has(id)) queues.set(id, []);
+  return queues.get(id);
+}
 let testStats = {};
 let hasOutput = false;
 let streamingOutput = '';
@@ -186,6 +198,7 @@ function syncServiceBounds() {
 }
 
 function navigate(next) {
+  if (next === 'settings') void refreshStorage();
   if (!Object.hasOwn(views, next) || (['service', 'api'].includes(next) && !servicePageAvailable())
       || (next === 'docs' && !engineDocsAvailable())) return;
   view = next;
@@ -228,8 +241,47 @@ function renderGlobal() {
 }
 
 let checklistKey;
+async function modelControl(path, model) {
+  if (testRunning) return toast('请先等待当前测试完成。');
+  const clear = path === '/v1/cache/clear';
+  if (!confirm(clear ? '清理所有已加载模型的 RAM 和磁盘会话缓存？启动器的聊天记录不受影响。' : path+' · '+model+' ?')) return;
+  try {
+    const result = await api['api:request']('POST '+path,{body:JSON.stringify(model?{model}:{}),headers:'{}',query:'{}'});
+    if (result.status>=400) throw new Error(result.text);
+    toast(result.text?.slice(0,500) || '操作完成');
+  } catch(error) {toast(cleanError(error),true);}
+}
+$('clear-engine-cache').onclick = () => modelControl('/v1/cache/clear');
+function renderModelsPanel(service) {
+  const panel = $('running-models');
+  panel.hidden = !service.modern || !service.reachable;
+  if (panel.hidden) return;
+  const p = service.prom || {};
+  const avg = p.request_queue_time_seconds_count ? (1000*p.request_queue_time_seconds_sum/p.request_queue_time_seconds_count).toFixed(1)+' ms' : '—';
+  $('engine-metrics').textContent = [
+    'API '+service.url, 'Web '+service.webUrl,
+    'KV '+(p.kv_cache_used_tokens??'—')+' / '+(p.kv_cache_capacity_tokens??'—'),
+    '请求槽 '+(p.requests_running??'—')+' / '+(p.request_slots??'—'),
+    '等待 '+(service.queue?.waiting??'—'), '平均排队 '+avg,'KV 拒绝 '+(p.kv_refused_total??'—')
+  ].join(' · ');
+  const stamp = JSON.stringify(service.availableModels);
+  if (panel.dataset.stamp===stamp) return;
+  panel.dataset.stamp=stamp;
+  $('running-list').replaceChildren(...(service.availableModels || []).map(m=>{
+    const actions = [];
+    const loaded = m.status==='loaded';
+    for(const [label,path] of (loaded ? [[m.asleep?'唤醒':'休眠',m.asleep?'/wake':'/sleep'],['卸载','/v1/unload']] : [['加载','/v1/load']])) {
+      const btn = button(label);
+      btn.disabled = ['loading','starting'].includes(m.status);
+      btn.onclick=()=>modelControl(path,m.id);
+      actions.push(btn);
+    }
+    return row({name:m.id,description:[m.asleep?'休眠':m.status,m.gpus?.length?'GPU '+m.gpus.join(', '):''].filter(Boolean).join(' · '),glyph:'cpu',children:actions});
+  }));
+}
 function renderDashboard() {
   const { service, settings, latest, hardware } = state;
+  renderModelsPanel(service);
   const model = selectedModel();
   const [name, color] = phases[service.phase];
   const gpu = hardware.gpus[0];
@@ -311,7 +363,7 @@ function sourceDialog(id) {
   const type = $('source-type');
   const gguf = source.format.startsWith('GGUF');
   const { recipes,fields } = state.conversionOptions;
-  const choices = Object.entries(recipes).filter(([,r]) => (r.kind === 'gguf') === gguf).map(([key,r])=>[key,r.label]);
+  const choices = Object.entries(recipes).filter(([key,r]) => key !== (state.settings.engineModern?'deepseek-nv':'deepseek-native') && (r.kind === 'gguf') === gguf).map(([key,r])=>[key,r.label]);
   type.replaceChildren(new Option('未识别，请确认模型符合以下条件', ''), ...choices.map(([key,name]) => new Option(name,key)));
   type.value = source.doc || '';
   $('source-name').textContent = source.path + ' · ' + bytes(source.size);
@@ -326,6 +378,7 @@ function sourceDialog(id) {
     if (!recipe) return;
     const preview = () => {
       const flags = [...recipe.flags];
+      if (state.settings.engineModern) flags.push('--max-part-gb',extra.querySelector('input').value);
       for (const [key,value] of Object.entries(selected())) if (value !== 'skip') flags.push('--'+key);
       $('source-args').textContent = ['--'+recipe.kind,gguf?source.inputs[0].path:source.dir,...flags,'--out',source.path+'.basalt'].join(' ');
     };
@@ -339,16 +392,30 @@ function sourceDialog(id) {
       if (automatic) select.add(new Option(automatic,'auto'));
       if (!required) select.add(new Option('不添加','skip'));
       select.add(new Option('开始转换时选择…','pick'));
+      if (key==='dspark' && state.settings.engineModern) select.add(new Option('选择官方 DSpark 权重目录','directory'));
       select.onchange = preview;
       label.append(select);
+      extra.append(label);
+    }
+    if (state.settings.engineModern) {
+      const label = el('label','','每片大小上限（GB）');
+      const input = el('input');
+      input.type='number';
+      input.min='1';
+      input.required=true;
+      input.value=String(source.maxPartGb || 480);
+      input.oninput=preview;
+      label.append(input);
       extra.append(label);
     }
     preview();
   };
   type.onchange();
   $('source-go').onclick = () => {
+    const input = extra.querySelector('input');
+    if (input && !input.reportValidity()) return;
     $('source-dialog').close();
-    void invoke('model:convert', id, type.value, selected());
+    void invoke('model:convert', id, type.value, {...selected(),maxPartGb:input?.valueAsNumber});
   };
   $('source-dialog').showModal();
 }
@@ -398,6 +465,7 @@ $('converter-guide').onclick = () => {
   const description = (key,id) => {
     if (key === 'drafter') return id.startsWith('gemma4') ? '对应的 Assistant 目录' :
       id === 'qwen38-27b' ? 'DFlash2 或 UBTree 目录' : 'DFlash2 目录';
+    if (key === 'dspark' && state.settings.engineModern) return 'DSpark GGUF 或官方目录（配置、分词器、权重索引及含 mtp.* 的分片）';
     if (key === 'mmproj') return 'mmproj 视觉投影文件（.gguf）';
     const [label,ext] = fields[key];
     return label + (ext ? '（.' + ext + '）' : '');
@@ -413,6 +481,7 @@ $('converter-guide').onclick = () => {
           ['config.json', '全部 .safetensors 权重及配套索引'];
         if (kind === 'checkpoint' && !needs.includes('sections-from')) inputs.push('分词器文件');
         if (id.startsWith('inkling') && kind === 'checkpoint') inputs.push('mtp.safetensors','hf_quant_config.json','聊天模板');
+        if (id==='deepseek-native') inputs.push('tokenizer_config.json','model.safetensors.index.json','chat_template.jinja');
         if (id==='ernie55') inputs.push('generation_config.json');
         if (id==='qwen38-fn') inputs.push('FP4-Local 需保留 tensors/ 子目录');
         block.append(pill(kind==='gguf'?'GGUF':kind==='exl3'?'EXL3':'Safetensors'), el('strong','',format));
@@ -490,12 +559,26 @@ function renderModels() {
     if (model.missing) children.push(pill('文件丢失', 'amber'));
     if (!model.missing && model.id === selected) children.push(pill('已选用', 'green'));
     if (!model.missing && model.id !== selected) children.push(action('选用', 'model:select', model.id));
+    if (state.settings.engineModern && !model.missing && !model.partError) {
+      const split = button('拆分 / 合并','ghost');
+      split.onclick = () => {
+        const dialog = $('resplit-dialog');
+        $('resplit-name').textContent = model.name+' · '+bytes(model.size);
+        $('resplit-limit').value = '480';
+        dialog.returnValue = '';
+        dialog.onclose = () => {
+          if (dialog.returnValue==='ok') void invoke('model:resplit',model.id,$('resplit-limit').valueAsNumber);
+        };
+        dialog.showModal();
+      };
+      children.push(split);
+    }
     if (!model.missing) children.push(action('定位', 'model:folder', model.id, { kind: 'ghost', icon: 'folder-open' }));
     children.push(action('移除', 'model:remove', model.id, {
       kind: 'ghost', disabled: runningService() && state.service.modelIds?.includes(model.id)
     }));
     const entry = row({
-      name: model.name, description: [model.source || '本地文件', bytes(model.size), model.path].join(' · '),
+      name: model.name, description: [model.source || '本地文件', model.version && 'V'+model.version,model.parts?.length>1 && model.parts.length+' 个分片',model.partError,bytes(model.size), model.path].filter(Boolean).join(' · '),
       glyph: 'cube', children
     });
     entry.querySelector('small').title = model.path;
@@ -594,7 +677,7 @@ function renderMarket() {
       const control = installed ? pill('已加入模型库', 'green') : taskButton(task, 'market:download', file.id) ||
         action('下载', 'market:download', file.id, { icon: 'download-simple' });
       return row({
-        name: file.path, description: [bytes(file.size), file.sha256 ? 'SHA-256 可校验' : '', task?.error || ''].filter(Boolean).join(' · '),
+        name: file.path, description: [file.parts && file.parts+' 个分片',bytes(file.size), file.sha256 ? 'SHA-256 可校验' : '', task?.error || ''].filter(Boolean).join(' · '),
         glyph: 'file-zip', children: [control]
       });
     });
@@ -708,7 +791,10 @@ $('test-target').onchange = async event => {
   target.disabled = true;
   $('test-submit').disabled = true;
   try {
-    await api['test:select-model'](target.value);
+    const alias = target.value;
+    const id = selectedSession;
+    await api['test:select-model'](alias);
+    if (id && id===selectedSession) await api['test:session']('model',{id,alias});
     testStats = {};
   } catch (error) { toast(cleanError(error),true); }
   finally { if (view==='test') renderTest(); }
@@ -725,9 +811,17 @@ function renderTest() {
     label.dataset.busy = String(busy);
     label.textContent = busy ? '加入队列' : '发送';
   }
-  $('test-resume').hidden = testRunning || !testQueue.length;
+  const auto = testRunning && !paused.has(selectedSession);
+  $('test-pause').hidden = !auto;
+  $('queue-state').textContent = testQueue.length && testQueue[0].input.model !== service.testAlias
+    ? '请切换到 ' + testQueue[0].input.model : testRunning && activeSession !== selectedSession ? '其他会话正在生成' : '';
+  for (const item of document.querySelectorAll('#test-session [data-session]')) {
+    const id = item.dataset.session;
+    item.dataset.pending = [id === activeSession ? '●' : '', queues.get(id)?.length || ''].join(' ').trim();
+  }
+  $('test-resume').hidden = auto || !testQueue.length;
   $('test-resume').disabled = !canSendNext();
-  $('test-cancel').hidden = !testRunning;
+  $('test-cancel').hidden = !testRunning || activeSession !== selectedSession;
   const choices = ready ? service.availableModels || [] : [];
   const target = $('test-target');
   const key = JSON.stringify([choices,service.switchingTo,ready]);
@@ -745,11 +839,11 @@ function renderTest() {
   }
   target.value = ready ? service.switchingTo || service.testAlias || '' : '';
   target.title = target.selectedOptions[0]?.textContent || '';
-  target.disabled = !ready || busy || Boolean(service.switchingTo) || choices.length<2;
+  target.disabled = !ready || testRunning || Boolean(service.switchingTo) || choices.length<2;
   if (!target.value || service.switchingTo) $('test-submit').disabled = true;
   renderReasoning(service);
   harnessEditor?.setDefaults(settings.harness, ready, $('test-effort-choices').children.length > 1);
-  harnessEditor?.lock(busy);
+  harnessEditor?.lock(testRunning);
   $('test-custom-effort').querySelector('input').disabled = testRunning || $('test-custom-effort').hidden;
   renderMetrics();
 }
@@ -857,7 +951,7 @@ function renderView() {
   const target = active?.dataset?.cmd;
   const value = active?.dataset?.value;
   const page = $('view-' + view);
-  const renderers = { dashboard: renderDashboard, service: () => { $('service-address').textContent = state.service.url; },
+  const renderers = { dashboard: renderDashboard, service: () => { $('service-address').textContent = state.service.webUrl || state.service.url; },
     api: () => apiEditor.update(state.service, servicePageAvailable()),
     docs: () => documentEditor.update(state),
     models: renderModels, market: renderMarket,
@@ -872,20 +966,13 @@ function renderView() {
 }
 
 function renderMetrics() {
-  const time = value => value != null ? (value / 1000).toFixed(2) + ' s' : '—';
   const count = value => Number.isFinite(value) ? value.toLocaleString(document.documentElement.lang) : '—';
   const selected = state?.service.availableModels?.find(item=>item.id===state.service.testAlias);
   const contextLimit = selected?.contextLength ?? testStats.contextLimit ?? (state?.service.active ? state.service.contextLimit : null);
   const context = contextLimit ? count(testStats.promptTokens) + ' / ' + count(contextLimit) : count(testStats.promptTokens);
-  $('test-metrics').replaceChildren(...[
-    ['上下文', context], ['生成速度', testStats.rate != null ? testStats.rate.toFixed(1) + ' tok/s' : '—'],
-    ['首 Token', time(testStats.ttft)], ['总耗时', time(testStats.duration)],
-    ['生成 Token', count(testStats.completionTokens)]
-  ].map(([label, value]) => {
-    const metric = el('div');
-    metric.append(el('dt', '', label), el('dd', '', value));
-    return metric;
-  }));
+  const metric = el('div');
+  metric.append(el('dt', '', '上下文'), el('dd', '', context));
+  $('test-metrics').replaceChildren(metric);
 }
 
 function cleanError(error) {
@@ -897,11 +984,12 @@ async function invoke(command, ...args) {
   catch (error) { toast(cleanError(error), true); }
 }
 
-function renderQueue() {
+function renderQueue(save = true) {
+  if (save) saveQueues();
   $('test-queue').hidden = !testQueue.length;
   $('test-pending').replaceChildren(...testQueue.map(({input, sent}, index) => {
     const row = el('li');
-    const text = [input.prompt, ...sent.map(({file}) => file.name)].filter(Boolean).join(' · ');
+    const text = [input.model, input.prompt, ...sent.map(({file}) => file.name)].filter(Boolean).join(' · ');
     const preview = el('span', '', (index + 1) + '. ' + text);
     preview.title = text;
     preview.setAttribute('data-no-translate', '');
@@ -911,7 +999,39 @@ function renderQueue() {
       renderQueue();
       renderTest();
     };
-    row.append(preview, remove);
+    const up = button('↑');
+    up.title = '上移';
+    up.disabled = index === 0;
+    up.onclick = () => {
+      const [job] = testQueue.splice(index, 1);
+      testQueue.splice(index - 1, 0, job);
+      renderQueue();
+      renderTest();
+    };
+    const edit = button('编辑');
+    edit.onclick = () => {
+      const dialog = $('queue-edit');
+      const field = $('queue-text');
+      const id = selectedSession;
+      const wasPaused = paused.has(id) || !testRunning;
+      paused.add(id);
+      renderTest();
+      field.value = input.prompt;
+      field.required = !sent.length;
+      dialog.returnValue = '';
+      dialog.onclose = () => {
+        if (dialog.returnValue === 'save' && (field.value.trim() || sent.length)) {
+          input.prompt = field.value;
+          renderQueue();
+        }
+        field.value = '';
+        if (!wasPaused && testRunning) paused.delete(id);
+        dialog.onclose = null;
+        renderTest();
+      };
+      dialog.showModal();
+    };
+    row.append(preview, up, edit, remove);
     return row;
   }));
 }
@@ -932,7 +1052,8 @@ function sendNext() {
   return true;
 }
 
-$('test-resume').onclick = sendNext;
+$('test-resume').onclick = () => { paused.delete(selectedSession); sendNext(); };
+$('test-pause').onclick = () => { paused.add(selectedSession); renderTest(); };
 
 function runTest(form, regenerate) {
   if ((regenerate && (testRunning || testQueue.length)) || !harnessEditor.current()) return;
@@ -954,6 +1075,7 @@ function runTest(form, regenerate) {
   if (testRunning || testQueue.length) {
     testQueue.push(job);
     renderQueue();
+    renderTest();
     return;
   }
   return sendTest(form, job);
@@ -961,10 +1083,19 @@ function runTest(form, regenerate) {
 
 async function sendTest(form, job) {
   const {input, sent, regenerate} = job;
+  activeSession = input.session;
+  const ownerQueue = testQueue;
+  if (!ownerQueue.length) paused.delete(activeSession);
   let completed = false;
+  let failure;
   const restore = (cancelled, message) => {
+    failure = message;
     harnessEditor.restore(message);
-    if (regenerate || input.session !== harnessEditor.current()) return;
+    if (regenerate) return;
+    if (input.session !== harnessEditor.current()) {
+      if (!cancelled) { ownerQueue.unshift(job); saveQueues(); }
+      return;
+    }
     const hasDraft = form.elements.prompt.value || testAttachments.length;
     if (cancelled && hasDraft) return;
     if (hasDraft || (!cancelled && testQueue.length)) {
@@ -998,20 +1129,27 @@ async function sendTest(form, job) {
     const result = regenerate ? await api['test:regenerate'](input) : await api['test:run'](input, sent.map(({ file }) => file));
     if (result.cancelled) {
       restore(true, '请求已取消');
-      $('test-result-status').textContent = '请求已取消';
     } else {
-      harnessEditor.render(result.session, regenerate?.turn);
+      harnessEditor.render(result.session.current.id === selectedSession ? result.session : await api['test:sessions'](), regenerate?.turn);
       completed = true;
     }
   } catch (error) {
     restore(false, cleanError(error));
-    $('test-result-status').textContent = cleanError(error);
-    $('test-result-status').classList.add('error');
+    if (activeSession !== selectedSession) toast(cleanError(error), true);
   } finally {
+    if (!completed) paused.add(activeSession);
+    activeSession = null;
     testRunning = false;
+    $('test-live').hidden = true;
     cancelAnimationFrame(streamFrame);
     streamFrame = 0;
-    if (!completed || !sendNext()) renderTest();
+    if (paused.has(selectedSession) || !sendNext()) {
+      renderTest();
+      if (!completed && input.session === selectedSession) {
+        $('test-result-status').textContent = failure;
+        $('test-result-status').classList.toggle('error', failure !== '请求已取消');
+      }
+    }
   }
 }
 
@@ -1023,15 +1161,29 @@ function showTestPrompt(prompt, files = []) {
   $('test-latest-files').hidden = !files.length;
 }
 
-function renderTestTurn(turn, changed) {
+function renderTestTurn(turn, changed, preferred) {
   testStats = turn || {};
   $('test-result-status').textContent = turn ? turn.finish === 'length' ? '已达到服务端生成上限' : '测试完成' : '等待测试';
   $('test-result-status').classList.remove('error');
   $('test-context').textContent = turn?.contextStatus || '';
   $('test-context').hidden = !turn?.contextStatus;
-  if (changed && testAttachments.length) {
-    testAttachments.length = 0;
+  if (changed) {
+    if (selectedSession) attachmentDrafts.set(selectedSession, testAttachments.splice(0));
+    selectedSession = harnessEditor.current();
+    testAttachments.push(...(attachmentDrafts.get(selectedSession) || []));
+    testQueue = queueFor(selectedSession);
+    const alias = testQueue[0]?.input.model || preferred;
+    if (!testRunning && alias && alias!==state?.service.testAlias &&
+      state?.service.availableModels?.some(m=>m.id===alias && m.status==='loaded')) {
+      void api['test:select-model'](alias).catch(error=>toast(cleanError(error),true));
+    }
     renderTestAttachments();
+    renderQueue(false);
+  }
+  if (changed && testRunning && activeSession === selectedSession) {
+    $('test-result-status').textContent = '正在生成…';
+    $('test-live').hidden = false;
+    $('test-empty').hidden = true;
   }
   renderMetrics();
   if (state && view === 'test') renderTest();
@@ -1071,6 +1223,41 @@ $('test-prompt').addEventListener('keydown', event => {
   event.preventDefault();
   if (!$('test-submit').disabled) $('test-form').requestSubmit($('test-submit'));
 });
+async function refreshStorage() {
+  try {
+    const info = await api['test:storage']();
+    const form = $('test-storage');
+    form.elements.record.checked = info.prefs.record;
+    form.elements.reasoning.checked = info.prefs.reasoning;
+    form.elements.days.value = String(info.prefs.days);
+    form.querySelector('[data-clean="backup"]').hidden = !info.backup;
+    $('storage-info').textContent = info.count + ' 个会话 · 文件 ' + bytes(info.bytes) + ' · 其中轨迹 ' + bytes(info.traces) + ' · 旧版备份 ' + bytes(info.backup);
+  } catch (error) { toast(cleanError(error), true); }
+}
+async function manageStorage(action, options) {
+  try {
+    const result = await api['test:manage'](action, options);
+    if (!result) return;
+    if (action === 'clear') {
+      queues.clear();
+      paused.clear();
+      attachmentDrafts.clear();
+      testAttachments.length = 0;
+      harnessEditor.resetDrafts();
+    }
+    harnessEditor.render(result);
+    await refreshStorage();
+    toast('已保存');
+  } catch (error) { toast(cleanError(error), true); }
+}
+listenForm('test-storage', form => {
+  const { record, reasoning, days } = form.elements;
+  void manageStorage('preferences', { record: record.checked, reasoning: reasoning.checked, days: Number(days.value) });
+});
+$('test-storage').onclick = event => {
+  const action = event.target.dataset.clean;
+  if (action) void manageStorage(action);
+};
 listenForm('settings-form', async form => {
   try {
     await api['settings:save'](readForm(form));
@@ -1311,7 +1498,12 @@ function drawTerrain() {
 new ResizeObserver(drawTerrain).observe($('terrain'));
 new ResizeObserver(syncServiceBounds).observe($('service-surface'));
 const documentEditor = api && createDocumentEditor({ api, el, button, cleanError });
-const harnessEditor = api && createHarnessEditor({ api, el, onSession: renderTestTurn, onError: error => toast(cleanError(error), true),
+const harnessEditor = api && createHarnessEditor({ api, el, active: () => activeSession, onDelete: id => {
+    queues.delete(id);
+    attachmentDrafts.delete(id);
+    paused.delete(id);
+    saveQueues();
+  }, onSession: renderTestTurn, onError: error => toast(cleanError(error), true),
   onCopy: text => void copy(text), onRegenerate: target => void runTest($('test-form'), target),
   onToolApproval: () => { if (view !== 'test') toast('模型测试正在等待工具授权'); } });
 const profileEditor = api && createProfileEditor({ api, el, button, pill, toast, cleanError, findDocumentation: (key, paths) => {
@@ -1354,8 +1546,8 @@ if (api) {
     streamingReasoning += delta.reasoning;
     if (!hasOutput) {
       hasOutput = true;
-      testStats.ttft = delta.ttft;
-      $('test-result-status').textContent = '正在生成…';
+      if (selectedSession === activeSession) testStats.ttft = delta.ttft;
+      if (selectedSession === activeSession) $('test-result-status').textContent = '正在生成…';
       renderMetrics();
     }
     if (!streamFrame) streamFrame = requestAnimationFrame(() => {
@@ -1366,7 +1558,7 @@ if (api) {
       renderHarnessMarkdown($('test-output'), streamingOutput);
       $('test-reasoning').hidden = !streamingReasoning;
       renderHarnessMarkdown($('test-reasoning').lastElementChild, streamingReasoning);
-      if (follow) harnessEditor.scrollToEnd();
+      if (follow && selectedSession === activeSession) harnessEditor.scrollToEnd();
     });
   });
   api.snapshot().then(snapshot => {
@@ -1382,5 +1574,10 @@ if (api) {
     renderGlobal();
     renderView();
   }).catch(error => toast(cleanError(error), true));
-  void harnessEditor.init();
+  void api['test:queues']().then(jobs => {
+    for (const job of jobs) {
+      queueFor(job.input.session).push(job);
+      paused.add(job.input.session);
+    }
+  }).catch(error => toast(cleanError(error), true)).then(() => harnessEditor.init());
 }

@@ -6,7 +6,7 @@ function recipe(id, label, kind, flags = [], needs = [], optional = [], repos = 
   recipes[id] = { label, kind, flags, needs, optional };
   for (const repo of repos) checkpoints.set(repo.toLowerCase(), id);
 }
-recipe('deepseek41','DeepSeek V4.1 Flash 1017 · GGUF','gguf',[],[],['mmproj','dspark']);
+recipe('deepseek41','DeepSeek V4.1 Flash 1017 / 1214 · GGUF','gguf',[],[],['mmproj','dspark']);
 recipe('glm-5-3-flash','GLM 5.3 Flash · GGUF','gguf');
 recipe('inkling-gguf','Inkling 2 Mini · BF16 / F16 / Q8_0 / GSQ-RCO','gguf',[],[],['mmproj']);
 recipe('hy4-q4','Hy4 Flash · Q4_K_M','gguf',[],['hf-dir']);
@@ -19,7 +19,9 @@ recipe('ernie55','ERNIE 5.5 Flash Preview · MXFP4','checkpoint',[],[],[],['baid
 recipe('glm-nv','GLM 5.3 Flash · NVIDIA NVFP4','checkpoint',[],['sections-from'],[],['nvidia/GLM-5.3-Flash-NVFP4']);
 recipe('inkling-bf16','Inkling 2 Mini · BF16 主干','checkpoint',['--trunk','bf16'],[],['dflash2']);
 recipe('qwen4-pre','Qwen4 35B A3B · RadixArk NVFP4 / Qwen FP8','checkpoint',[],[],['drafter'],['RadixArk/Qwen4-35B-A3B-NVFP4','Qwen/Qwen4-35B-A3B-FP8']);
-recipe('deepseek-nv','DeepSeek V4.1 Flash 1017 · NVIDIA NVFP4','checkpoint',['--stream-shards'],['sections-from'],[],['nvidia/DeepSeek-V4.1-Flash-1017-NVFP4']);
+// Do not enable --stream-shards. It deletes source weights after reading them.
+recipe('deepseek-native','DeepSeek V4.1 Flash 1017 / 1214 · MXFP4 + MXFP8 + BF16','checkpoint',[],[],[],['deepseek-ai/DeepSeek-V4.1-Flash-1214','deepseek-ai/DeepSeek-V4.1-Flash-1017']);
+recipe('deepseek-nv','DeepSeek V4.1 Flash 1017 · NVIDIA NVFP4','checkpoint',[],['sections-from'],[],['nvidia/DeepSeek-V4.1-Flash-1017-NVFP4']);
 recipe('qwen38-27b','Qwen3.8 27B · QUASAR / NVIDIA NVFP4','checkpoint',[],[],['drafter'],['QUASAR-QAT/Qwen3.8-27B-QUASAR-NVFP4','nvidia/Qwen3.8-27B-NVFP4']);
 recipe('qwen38-fn','Qwen3.8 Flash-Next · NVFP4 / QAD / FP4-Local','checkpoint',[],['sections-from'],[],['nvidia/Qwen3.8-Flash-Next-NVFP4','nvidia/Qwen3.8-Flash-Next-NVFP4-QAD','nvidia/Qwen3.8-Flash-Next-FP4-Local']);
 recipe('qwen38-q8','Qwen3.8 Flash-Next · NVFP4 + Q8_0','checkpoint',['--dense-q8-0'],['sections-from']);
@@ -39,7 +41,7 @@ const fields = {
   'draft-vocab':['草稿词表','txt']
 };
 function ggufType(name) {
-  if (/^DeepSeek-V4\.1-Flash(?:-1017)?-(?:UD-)?(?:IQ|Q|TQ|MXFP|BF16|F16)/i.test(name)) return 'deepseek41';
+  if (/^DeepSeek-V4\.1-Flash(?:-1017|-1214)?-(?:UD-)?(?:IQ|Q|TQ|MXFP|BF16|F16)/i.test(name)) return 'deepseek41';
   if (/^GLM-?5\.3-Flash-(?:UD-)?(?:IQ|Q|TQ|MXFP|BF16|F16)/i.test(name)) return 'glm-5-3-flash';
   if (/^Inkling-2-Mini.*(?:BF16|F16|Q8_0|GSQ|RCO|IQ|Q2_0)/i.test(name)) return 'inkling-gguf';
   if (/^Hy4-flash-Q4_K_M$/i.test(name)) return 'hy4-q4';

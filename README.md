@@ -11,7 +11,7 @@ Basalt Launcher 是 Basalt 本地推理引擎的桌面启动器。它从官方 R
 ## 快速上手
 
 1. 下载 Windows x64 便携包，完整解压后运行 `BasaltLauncher.exe`。[最新版本](https://github.com/cdsama/BasaltLauncher/releases/latest)
-2. 打开「引擎版本」，安装并启用一个 Basalt 发行版。运行官方 Windows 预编译引擎需要兼容的 NVIDIA Blackwell GPU、CUDA 13 运行库和 Python 3.12+。首次启动会从 PyPI 安装该版本声明的 Python 依赖，可在「设置」中指定 Python。[引擎平台要求](https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives)
+2. 打开「引擎版本」，安装并启用一个 Basalt 发行版。运行官方 Windows 预编译引擎需要兼容的 NVIDIA Blackwell GPU、CUDA 13 运行库和 Python 3.12+。0.8.0 起首次启动使用 uv 按 uv.lock 同步独立环境，未找到 uv 时尝试用 Python 安装。旧版仍通过 pip 安装 requirements.txt。可在「启动配置」检查配置、规划显存和恢复快照。设置独立 web-port 后，服务状态使用 Web 端口，推理请求使用 API 端口。[引擎平台要求](https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives)
 3. 在「Hugging Face」搜索并下载 `.basalt` 模型，或在「模型库」导入本地模型，然后点击「选用」。
 4. 回到「工作台」，点击「一键启动」。默认服务地址是 `127.0.0.1:8080`。服务就绪后，可打开「服务状态」「API」或「模型测试」。
 
@@ -70,6 +70,14 @@ Basalt Launcher 是 Basalt 本地推理引擎的桌面启动器。它从官方 R
 可为会话选择工作区，配置文件工具、网页搜索和读取、预设只读命令以及工具权限。回复中的工具记录可展开查看，消息可复制、重新生成或分支成新会话。
 
 ![模型测试页，显示会话列表、多轮对话、文件列表工具记录和生成指标](docs/screenshots/model-test.png)
+
+### 会话、队列和数据管理
+
+- 每个会话有独立队列。生成期间可以切换会话，当前请求继续运行。引擎一次处理一个测试请求，完成后只自动发送当前窗口所选会话中未暂停且模型匹配的下一条消息。其他会话的待发消息可切回后手动继续。
+- 待发消息和附件路径保存在本机，重启后暂停。原附件需保留在原位置。未发送的输入框草稿只在本次打开期间保留。
+- 聊天记录每次加载 30 轮，点击「加载更早的消息」查看历史。模型实际收到的上下文仍受上下文预算和压缩设置限制。
+- 首次升级会将旧版 `test-sessions.json` 迁移到 `test-sessions.json.d/`，原文件保留为独立备份。旧版程序只能看到原文件里的内容。确认迁移完成后可在「设置 → 会话与数据管理」中删除备份。
+- 轨迹可能包含对话、工作区文件内容和工具结果。可分别控制新消息的轨迹和思考内容保存。保留期限默认永久，启用后在启动时清理过期轨迹。清理轨迹保留聊天正文和思考内容，删除会话不会删除旧版备份。
 
 ## 更新与托盘
 

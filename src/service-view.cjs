@@ -14,7 +14,7 @@ function createServiceView(window, isolated, status) {
   let panel;
   isolated.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = details.requestHeaders;
-    if (panel && details.webContentsId === panel.view.webContents.id && sameOrigin(details.url, panel.origin)) {
+    if (panel && details.webContentsId === panel.view.webContents.id && (sameOrigin(details.url, panel.origin) || panel.apiOrigin && sameOrigin(details.url,panel.apiOrigin))) {
       Object.assign(headers, panel.apiHeaders);
     }
     callback({ requestHeaders: headers });
@@ -44,14 +44,14 @@ function createServiceView(window, isolated, status) {
     });
   }
 
-  function setup(url, apiHeaders) {
+  function setup(url, apiHeaders, apiOrigin) {
     const view = new WebContentsView({
       webPreferences: { session: isolated, sandbox: true, contextIsolation: true, nodeIntegration: false }
     });
     view.setBackgroundColor('#11151c');
     view.setVisible(false);
     window.contentView.addChildView(view);
-    const next = { view, url, apiHeaders, origin: new URL(url).origin, visible: false, ready: false, navigation: 0 };
+    const next = { view, url, apiHeaders, apiOrigin, origin: new URL(url).origin, visible: false, ready: false, navigation: 0 };
     panel = next;
 
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -72,7 +72,7 @@ function createServiceView(window, isolated, status) {
   }
 
   return {
-    place(url, rect, apiHeaders) {
+    place(url, rect, apiHeaders, apiOrigin) {
       const bounds = rect && panelBounds(window, rect);
       if (!url || !bounds) {
         if (panel) {
@@ -83,7 +83,7 @@ function createServiceView(window, isolated, status) {
       }
       if (panel?.url !== url) {
         close();
-        setup(url, apiHeaders);
+        setup(url, apiHeaders, apiOrigin);
       }
       panel.visible = true;
       panel.view.setBounds(bounds);
