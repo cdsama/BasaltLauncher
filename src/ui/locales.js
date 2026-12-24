@@ -1,6 +1,35 @@
 const interfaceMessages = new Map(`
+检测到引擎配置被修改 · 查看差异|Review external configuration changes|外部設定の変更を確認
+导入外部配置|Import external settings|外部設定を取り込む
+保留启动器配置|Keep launcher settings|ランチャー設定を維持
+暂不处理|Decide later|後で確認
+选择目录|Choose directory|フォルダーを選択
+应用 INT8 单会话|Apply INT8 for one session|INT8 単一セッションを適用
+查看外部配置修改|Review external changes|外部の変更を確認
+打开显存规划|Open GPU planner|VRAM 計画を開く
+检查启动配置|Check launch settings|起動設定を確認
+检查模型文件|Check model files|モデルファイルを確認
+预填充|Prefill|プリフィル
+读取耗时|Read time|読み取り時間
+缓存命中|Cache hits|キャッシュヒット
+思考内容 / 摘要|Reasoning / summary|推論 / 要約
 页面导航|Navigation|ナビゲーション
 工作台|Dashboard|ダッシュボード
+AI 调参助手|AI tuning assistant|AI チューニング
+优化目标|Optimization goal|最適化の目標
+写入模型设置|Target model|対象モデル
+更长上下文|Longer context|長いコンテキスト
+单路速度|Single request speed|単一リクエストの速度
+节省显存|Lower VRAM use|VRAM を節約
+多路并发|Concurrency|同時実行
+生成并验证|Generate and validate|生成して検証
+继续优化|Refine proposal|調整を続ける
+清空重置|Clear and reset|クリアしてリセット
+方案预览|Preview|変更のプレビュー
+回滚上次调参|Undo last tuning|前回の調整を元に戻す
+应用并重启|Apply and restart|適用して再起動
+验证通过|Validated|検証済み
+需要调整|Needs revision|調整が必要
 服务状态|Service status|サービス状態
 模型库|Model library|モデルライブラリ
 模型库为空|No models|モデルがありません

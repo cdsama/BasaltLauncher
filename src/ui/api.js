@@ -109,7 +109,9 @@ function createApiEditor({ api, el, button, pill, copy, cleanError }) {
       schema.append(el('summary','','OpenAPI Schema'),el('pre','',formatted(endpoint.schema)));
       result.append(schema);
     }
-    result.append(example, resultHeader, card.output, card.headerDetails);
+    const reasoning=el('details','api-response-example');
+    reasoning.hidden=true;
+    result.append(example, resultHeader,reasoning,card.output,card.headerDetails);
     controls.append(request, result);
     card.box.append(controls);
     card.copy.addEventListener('click', () => void copy(card.output.textContent));
@@ -121,7 +123,8 @@ function createApiEditor({ api, el, button, pill, copy, cleanError }) {
       body?.reset();
     });
     card.run.addEventListener('click', async () => {
-      if (['/api/totals-reset', '/api/monitor/clear'].includes(endpoint.path) &&
+      reasoning.hidden=true;
+      if ((endpoint.changesState || ['/api/totals-reset', '/api/monitor/clear'].includes(endpoint.path)) &&
           !window.confirm('执行「' + endpoint.title + '」？')) return;
       card.running = true;
       card.status.classList.remove('error');
@@ -139,6 +142,27 @@ function createApiEditor({ api, el, button, pill, copy, cleanError }) {
           card.status.textContent = card.status.textContent.startsWith('HTTP ') ? card.status.textContent + ' · ' + note : note;
         } else {
           responseStatus(card, response);
+          if (endpoint.path==='/v1/responses') {
+            const parts=[];
+            if (response.streaming) {
+              for (const line of card.output.textContent.split(/\r?\n/)) {
+                if (!line.startsWith('data:')) continue;
+                try {
+                  const event=JSON.parse(line.slice(5));
+                  if (/^response\.reasoning_(summary_)?text\.delta$/.test(event.type)) parts.push(event.delta);
+                } catch { /* keep incomplete frames in the raw response */ }
+              }
+            } else {
+              try {
+                for (const item of JSON.parse(response.text).output || []) if (item.type==='reasoning')
+                  for (const entry of [...(item.summary || []),...(item.content || [])]) if (entry.text) parts.push(entry.text);
+              } catch { /* raw response below */ }
+            }
+            if (parts.length) {
+              reasoning.replaceChildren(el('summary','','思考内容 / 摘要'),el('pre','',parts.join('')));
+              reasoning.hidden=false;
+            }
+          }
           if (!response.streaming && response.text) {
             const contentType = response.headers['content-type'] || '';
             try { card.output.textContent = contentType.includes('json') ? formatted(JSON.parse(response.text)) : response.text; }

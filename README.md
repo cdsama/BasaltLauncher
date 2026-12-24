@@ -19,11 +19,13 @@ Basalt Launcher 是 Basalt 本地推理引擎的桌面启动器。它从官方 R
 
 在 Hugging Face 打开仓库的「查看文件」，展开输入文件清单，核对分片、配套权重和总大小后点击「下载并转换」。也可以「仅下载」，以后从模型库发起转换。请为原文件和输出各预留空间。自动识别范围参考 [Basalt 打包说明](https://github.com/jesdga95/basalt/blob/main/docs/model-file.md)。
 
-以 v0.7.3 的模型清单为准，转换条件如下。
+转换方案随已选引擎版本变化。以下为主要条件，完整清单见模型库的转换说明。
 
 | 模型 | 输入与配套文件 |
 | --- | --- |
-| DeepSeek V4.1 Flash | GGUF 可附加 mmproj、DSpark。NVIDIA NVFP4 需要同模型基础包 |
+| Mistral 5 Nano（0.9+） | params.json、tekken.json 及全部 consolidated-*.safetensors |
+| Muse Glimmer 1.5（0.10+） | NVFP4，可选配套 Assistant。0.11 的 BF16 → MXFP8 方案需要 NVFP4 视觉权重目录和 Assistant |
+| DeepSeek V4.1 Flash | GGUF 可附加 mmproj、DSpark。0.8+ 支持 1017 / 1214 官方原生权重，旧版 NVIDIA NVFP4 需要同模型基础包 |
 | GLM 5.3 Flash | GGUF，或 NVIDIA NVFP4 加基础包 |
 | Qwen3.8 Flash-Next | GGUF 加 mmproj，或 NVFP4、QAD、FP4-Local、EXL3 加基础包 |
 | Qwen3.8 27B | QUASAR / NVIDIA NVFP4，可选 DFlash2 或 UBTree |
@@ -53,6 +55,10 @@ Basalt Launcher 是 Basalt 本地推理引擎的桌面启动器。它从官方 R
 
 ## 启动配置
 
+Basalt 0.11 的服务控制台可编辑引擎配置。启动器生成配置后每 5 秒检查外部变化，在覆盖前也会检查。点击「查看差异」选择导入或保留，原文件备份在同目录。导入替换当前草稿，重启服务后生效。重新生成参数时，原有行内注释会移至文件顶部。
+
+存在较旧的本地引擎且两版包含配置 Schema 时，可在启动配置页比较参数变化。Windows 显存规划显示系统内存与提交额度，两项分别读取。
+
 在「全局」选择主模型、附加模型和公共服务参数。切到某个模型的编辑范围，可以覆盖该模型的上下文、KV 缓存、GPU 或视觉设置。参数卡片会标明当前值的来源，也可以将其他模型的值复制到当前草稿。
 
 支持搜索、按文档适用范围筛选、「仅显示已修改」和导入 Basalt v2 JSON。配置可在下次启动时应用，也可以在同一页保存并重启。对外监听需要设置 API 密钥或指定密钥文件。[Basalt 官方配置参考](https://github.com/jesdga95/basalt/blob/main/docs/configuration/index.md)
@@ -62,6 +68,12 @@ Basalt Launcher 是 Basalt 本地推理引擎的桌面启动器。它从官方 R
 底部「预览最终启动命令」使用当前草稿生成命令和 Basalt 配置 JSON，不写入配置文件或启动服务。命令引用的配置文件与临时密钥文件由启动器在启动服务时生成。
 
 ![启动配置页，展示模型专属的上下文值、继承的 KV 设置和可复制的其他模型参数](docs/screenshots/launch-configuration.png)
+
+## AI 调参助手
+
+服务可用后，在「工作台」下打开「AI 调参助手」。使用 0.8.0 及以上引擎并加载模型，选择目标模型，描述优化目标，点击「生成并验证」。助手通过 Harness 使用当前服务模型，关闭文件、网络和命令工具。可继续输入目标细化上一次方案。
+
+启动器仅接受指定的模型性能参数，依次运行引擎配置检查和显存规划。规划按当前可用资源估算，未扣除正在运行的模型占用。核对差异后点击「应用并重启」，在弹窗中确认才会保存快照、写入模型设置并重启。即使服务未能重启，仍可在「启动配置」页回滚上一次调参。已另行更改的参数请通过配置历史核对后恢复。
 
 ## 模型测试
 

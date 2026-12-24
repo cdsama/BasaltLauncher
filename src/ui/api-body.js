@@ -81,6 +81,27 @@ function createApiBodyEditor({ endpoint, el, button, jsonField, onChange }) {
 
   function valueControl(key, type) {
     const change = read => fieldChange(key, read);
+    if (key==='reasoning' && endpoint.path==='/v1/responses') {
+      const element=el('div');
+      const mode=pick([['','summary · 未设置'],...['none','auto','concise','detailed'].map(k=>[k,'summary · '+k])]);
+      const raw=el('textarea');
+      raw.rows=2;
+      const parse=()=>raw.value.trim()?structuredValue(raw.value,'对象'):{};
+      mode.onchange=()=>change(()=>{
+        const obj=parse();
+        if (mode.value) obj.summary=mode.value;
+        else delete obj.summary;
+        raw.value=Object.keys(obj).length?stringify(obj):'';
+        return raw.value?obj:undefined;
+      });
+      raw.oninput=()=>change(()=>{
+        const obj=parse();
+        mode.value=obj.summary || '';
+        return raw.value.trim()?obj:undefined;
+      });
+      element.append(mode,raw);
+      return {element,write:value=>{mode.value=value?.summary || '';raw.value=value===undefined?'':stringify(value);}};
+    }
     if (type.includes('布尔')) {
       const select = pick([['', '未设置'], ['true', 'true'], ['false', 'false']]);
       select.addEventListener('change', () => change(() => select.value === '' ? undefined : select.value === 'true'));

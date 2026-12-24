@@ -15,7 +15,7 @@ async function localSource(file) {
   const dir = dirname(file);
   const entry = basename(file);
   const gguf = /\.gguf$/i.test(entry);
-  if (!gguf && entry !== 'config.json' && !/\.safetensors$/i.test(entry)) throw new Error('请选择主 GGUF 文件或 checkpoint 的 config.json。');
+  if (!gguf && !['config.json','params.json','tekken.json'].includes(entry) && !/\.safetensors$/i.test(entry)) throw new Error('请选择主 GGUF 文件或 checkpoint 的 config.json。');
   const names = (await readdir(dir, { withFileTypes: true })).filter(f => f.isFile()).map(f => f.name);
   const split = /^(.*)-\d{5}-of-(\d{5})\.gguf$/i.exec(entry);
   let selected;
@@ -34,7 +34,9 @@ async function localSource(file) {
     const config = names.includes('config.json') ? JSON.parse(await readFile(join(dir,'config.json'),'utf8')) : {};
     const type = config.model_type || config.text_config?.model_type;
     const identified = [...checkpoints.keys()].find(repo=>repo.split('/')[1]===basename(dir).toLowerCase());
-    if (identified) repo = identified;
+    if (names.includes('tekken.json') && names.includes('params.json')) repo='mistralai/NemoChonk-Nano-95B-A7B-Preview';
+    else if (type==='muse_glimmer') repo='meta-models/Muse-Glimmer-1.5-30B'+(config.quantization_config || /NVFP4/i.test(dir)?'-NVFP4':'');
+    else if (identified) repo = identified;
     else if (/^qwen4/.test(type)) repo = 'Qwen/Qwen4-35B-A3B';
     else if (type === 'qwen3_5' && /27b/i.test(dir)) repo = 'nvidia/Qwen3.8-27B-NVFP4';
     else if (type === 'gemma4_unified') repo = 'google/gemma-4-12B-it';
@@ -136,7 +138,7 @@ function library({ dialog, shell, window, settings, save, publish, engineRoot, t
     if (active.size) throw new Error('请等待当前转换完成后再转换。');
     active.add(activeTag);
     const output = join(modelDir, id + '-' + source.path.replace(/[<>:"/\\|?*]/g,'_').slice(-110) + '.basalt');
-    if (modern(activeTag) ? source.doc==='deepseek-nv' : source.doc==='deepseek-native' || source.doc==='deepseek41' && source.path.includes('1214')) {
+    if (!require('./recipes.cjs').supported(source.doc,activeTag) || (modern(activeTag) ? source.doc==='deepseek-nv' : source.doc==='deepseek-native' || source.doc==='deepseek41' && source.path.includes('1214'))) {
       active.delete(activeTag);
       throw new Error('转换方案与当前引擎版本不兼容。');
     }
@@ -227,7 +229,7 @@ function library({ dialog, shell, window, settings, save, publish, engineRoot, t
     publish();
   }
   async function add() {
-    const result = await dialog.showOpenDialog(window(), { title:'选择主 GGUF（任一分片）、Safetensors 或 config.json',
+    const result = await dialog.showOpenDialog(window(), { title:'选择主 GGUF（任一分片）、Safetensors、params.json 或 config.json',
       properties:['openFile'], filters:[{name:'GGUF / Safetensors / config.json',extensions:['gguf','json','safetensors']}] });
     if (result.canceled) return;
     const source = await localSource(result.filePaths[0]);
@@ -245,11 +247,13 @@ function library({ dialog, shell, window, settings, save, publish, engineRoot, t
     const recipe = Object.hasOwn(recipes,doc) && recipes[doc];
     if (!recipe || (recipe.kind === 'gguf') !== source.format.startsWith('GGUF'))
       throw new Error('请先选择匹配的转换条件。');
-    if (recipe.kind !== 'gguf' && !source.inputs.some(f => f.path === 'config.json')) throw new Error('缺少 checkpoint 的 config.json。');
+    if (!require('./recipes.cjs').supported(doc,settings().activeTag)) throw new Error('请升级引擎后再使用该转换方案。');
+    if (doc==='mistral5' && !['params.json','tekken.json'].every(name=>source.inputs.some(f=>f.path===name))) throw new Error('缺少 params.json 或 tekken.json。');
+    if (doc!=='mistral5' && recipe.kind !== 'gguf' && !source.inputs.some(f => f.path === 'config.json')) throw new Error('缺少 checkpoint 的 config.json。');
     if (recipe.kind !== 'gguf' && !source.inputs.some(f => /\.(safetensors|exl3)$/i.test(f.path))) throw new Error('缺少权重文件。');
     const attachments = await additionalInputs({...source,doc,attachments:doc===source.doc?source.attachments:null},extra);
     if (source !== sources()[id] || transfers.get(id)?.controller) return;
-    Object.assign(source,{doc,attachments,maxPartGb:extra?.maxPartGb ?? 480});
+    Object.assign(source,{doc,attachments,ngramFromBase:recipe.kind==='exl3' && require('./engine-tools.cjs').features(settings().activeTag)['0.11.0'] ? extra?.ngramFromBase===true : undefined,maxPartGb:extra?.maxPartGb ?? 480});
     await save();
     if (!source.local) return downloadModel(id,true);
     return startTransfer({id, label:source.path, kind:'local', asset:{size:source.size}, destination:source.dir,

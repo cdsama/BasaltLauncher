@@ -78,7 +78,7 @@ test('manual mapping runs isolated argument list, registers output and keeps loc
 test('every registered model has a matching conversion plan and required companion flags',()=>{
   const {recipes,fields,checkpoints}=require('../src/recipes.cjs');
   for (const [repo,doc] of checkpoints) {
-    const sample=files(['config.json','tokenizer.json','model.safetensors','mtp.safetensors',
+    const sample=files(['params.json','tekken.json','consolidated-00.safetensors','config.json','tokenizer.json','model.safetensors','mtp.safetensors',
       'hf_quant_config.json','chat_template.jinja','generation_config.json','tokenizer_config.json','model.safetensors.index.json']).map(f=>({...f,repo}));
     assert.equal(plans(sample)[0]?.doc,doc,repo);
   }

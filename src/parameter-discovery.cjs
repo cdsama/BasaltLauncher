@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const engine = require('./engine.cjs');
 
 const keyPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const skip = new Set(('help version list-flags serve pack gpu-plan plan-reclaim-mib tokens tokens-file max-new greedy stop-eos eos-ids '+
+const skip = new Set(('diag-tensor-link help version list-flags serve pack gpu-plan plan-reclaim-mib tokens tokens-file max-new greedy stop-eos eos-ids '+
   'gpu-only-full gpu-stages graph-only stats stage-timing no-capture no-pool image image-at image-pad-id prefill-until '+
   'spec-corrupt spec-oracle vision-external constructor prototype').split(' '));
 const newKeys = new Set(('dmtp-weights web-host web-port max-loaded-models max-queue queue-timeout health-loading thinking-temperature thinking-max-codeblocks media-cache vision-exe script-filter '+
@@ -116,4 +116,46 @@ async function scan(root,tag,pages,dir,write,force=false) {
   return {...result,errors};
 }
 
-module.exports = { discover,scan,parseHelp,newKeys };
+async function metadata(root) {
+  const dir = join(root,'docs','configuration');
+  const [schema, doc] = await Promise.all(['basalt_config.schema.json','index.md'].map(file=>readFile(join(dir,file),'utf8').catch(()=>'')));
+  if (!schema) return null;
+  const spec = JSON.parse(schema);
+  const rows = tableRows(new Map([['docs/configuration/index.md',doc]]));
+  const result = {};
+  for (const [scope,section] of Object.entries({server:spec.properties?.server,entry:spec.$defs?.modelSettings,engine:spec.$defs?.engineFlags})) {
+    for (const [key,rule] of Object.entries(section?.properties || {})) {
+      if (!keyPattern.test(key) || key==='api-key' || key==='model') continue;
+      const row = rows.get(key);
+      result[key] = {scope,type:rule.type || rule.anyOf,options:rule.enum,range:row?.range,defaultValue:row?.def,description:rule.description};
+    }
+  }
+  return result;
+}
+async function compareSchema(scan, root, previous) {
+  const current = await metadata(root);
+  if (!current) return;
+  const old = previous && await metadata(previous.root);
+  if (old) {
+    const delta = [];
+    for (const key of new Set([...Object.keys(current),...Object.keys(old)])) {
+      if (!old[key] || !current[key]) delta.push({key,kind:old[key]?'已移除':'新增'});
+      else for (const [field,kind] of Object.entries({scope:'范围',type:'类型',options:'选项',range:'可选值',defaultValue:'默认值'})) {
+        if (JSON.stringify(old[key][field])!==JSON.stringify(current[key][field]))
+          delta.push({key,kind,before:old[key][field],after:current[key][field]});
+      }
+    }
+    scan.comparison = {tag:previous.tag,delta};
+  }
+  for (const [key,rule] of Object.entries(current)) {
+    if (Object.hasOwn(fields,key) || skip.has(key) || /^(diag-|dump-)/.test(key)) continue;
+    let item = scan.items.find(i=>i.key===key);
+    if (!item) { item={key,discovered:true,type:'text'};scan.items.push(item); }
+    Object.assign(item,{scope:rule.scope,where:[rule.scope],unresolved:false,source:'Schema',
+      description:rule.description || item.description || key,defaultValue:rule.defaultValue || item.defaultValue || '未说明',
+      range:rule.range || rule.options?.join(' / ') || item.range || '未说明'});
+    if (rule.options?.every(v=>typeof v==='string')) Object.assign(item,{type:'choice',options:rule.options});
+    else if (rule.type==='boolean') item.type='flag';
+  }
+}
+module.exports = { compareSchema, discover,scan,parseHelp,newKeys };

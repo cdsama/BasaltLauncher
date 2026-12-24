@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const api = window.desktop;
 const views = {
   dashboard: '工作台', service: '服务状态', api: 'API', models: '模型库', market: 'Hugging Face', releases: '引擎版本', docs: '引擎文档',
-  profile: '启动配置', test: '模型测试', settings: '设置', transfers: '下载任务'
+  tuning:'AI 调参助手', profile: '启动配置', test: '模型测试', settings: '设置', transfers: '下载任务'
 };
 const phases = {
   stopped: ['服务停止', ''], preparing: ['初始化环境', 'amber'], loading: ['模型加载中', 'amber'],
@@ -199,7 +199,7 @@ function syncServiceBounds() {
 
 function navigate(next) {
   if (next === 'settings') void refreshStorage();
-  if (!Object.hasOwn(views, next) || (['service', 'api'].includes(next) && !servicePageAvailable())
+  if (!Object.hasOwn(views, next) || (['service','tuning','api'].includes(next) && !servicePageAvailable())
       || (next === 'docs' && !engineDocsAvailable())) return;
   view = next;
   if (next === 'models') toolKey = '';
@@ -224,9 +224,11 @@ function renderGlobal() {
   $('app-version').textContent = 'v' + state.version;
   const serviceReady = servicePageAvailable();
   $('service-nav').hidden = !serviceReady;
+  $('tuning-nav').hidden = !serviceReady;
+  tuningEditor?.update(state);
   $('api-nav').hidden = !serviceReady;
   $('docs-nav').hidden = !engineDocsAvailable();
-  if (!serviceReady && ['service', 'api'].includes(view)) navigate('dashboard');
+  if (!serviceReady && ['service','tuning','api'].includes(view)) navigate('dashboard');
   if ($('docs-nav').hidden && view === 'docs') navigate('releases');
   $('nav-update').hidden = !state.newer;
   const amount = activeTransfers().length;
@@ -258,7 +260,13 @@ function renderModelsPanel(service) {
   if (panel.hidden) return;
   const p = service.prom || {};
   const avg = p.request_queue_time_seconds_count ? (1000*p.request_queue_time_seconds_sum/p.request_queue_time_seconds_count).toFixed(1)+' ms' : '—';
+  const cache = [
+    ['conversation_cache_locked_bytes','锁页内存',bytes],
+    ['conversation_cache_lock_skipped_bytes_total','累计跳过锁页',bytes],
+    ['conversation_parking_decisions_total','转存决策',String]
+  ].filter(([key])=>Number.isFinite(p[key])).map(([key,label,format])=>label+' '+format(p[key]));
   $('engine-metrics').textContent = [
+    ...cache,
     'API '+service.url, 'Web '+service.webUrl,
     'KV '+(p.kv_cache_used_tokens??'—')+' / '+(p.kv_cache_capacity_tokens??'—'),
     '请求槽 '+(p.requests_running??'—')+' / '+(p.request_slots??'—'),
@@ -276,7 +284,7 @@ function renderModelsPanel(service) {
       btn.onclick=()=>modelControl(path,m.id);
       actions.push(btn);
     }
-    return row({name:m.id,description:[m.asleep?'休眠':m.status,m.gpus?.length?'GPU '+m.gpus.join(', '):''].filter(Boolean).join(' · '),glyph:'cpu',children:actions});
+    return row({name:m.id,description:[m.asleep?'休眠':m.status,m.kv?.length && 'KV '+m.kv.join(' / '),m.inputs?.join(' / '),m.gpus?.length?'GPU '+m.gpus.join(', '):''].filter(Boolean).join(' · '),glyph:'cpu',children:actions});
   }));
 }
 function renderDashboard() {
@@ -296,6 +304,17 @@ function renderDashboard() {
   if (service.detail) description = service.detail;
   else if (service.phase === 'preparing') description = '正在检查并准备服务运行环境。';
   else if (service.phase === 'loading') description = Number.isFinite(service.load) ? '模型加载进度 · ' + Math.round(service.load) + '%' : '正在等待模型加载。';
+  const diagnose=$('diagnose-start');
+  const conflict=state.launchConfig.configChange;
+  diagnose.hidden=!conflict && service.phase!=='error';
+  const plan=/memory|commit|cuda|vram|内存|显存/i.test(service.detail);
+  const missing=/模型文件|分片/.test(service.detail);
+  diagnose.textContent=conflict?'查看外部配置修改':missing?'检查模型文件':plan?'打开显存规划':'检查启动配置';
+  diagnose.onclick=()=>{
+    navigate(!conflict && missing?'models':'profile');
+    if (conflict) $('external-config').click();
+    else if (!missing && settings.engineModern) document.querySelector(plan?'[data-inspect="plan"]':'[data-inspect="check"]').click();
+  };
   $('hero-description').textContent = description;
   const primary = $('hero-action');
   const restart = $('hero-restart');
@@ -378,7 +397,13 @@ function sourceDialog(id) {
     if (!recipe) return;
     const preview = () => {
       const flags = [...recipe.flags];
-      if (state.settings.engineModern) flags.push('--max-part-gb',extra.querySelector('input').value);
+      const ngram=extra.querySelector('[data-ngram]');
+      if (ngram) {
+        const idx=flags.indexOf('--ngram-from-base');
+        if (idx>=0) flags.splice(idx,1);
+        if (ngram.checked) flags.push('--ngram-from-base');
+      }
+      if (state.settings.engineModern) flags.push('--max-part-gb',extra.querySelector('input[type=number]').value);
       for (const [key,value] of Object.entries(selected())) if (value !== 'skip') flags.push('--'+key);
       $('source-args').textContent = ['--'+recipe.kind,gguf?source.inputs[0].path:source.dir,...flags,'--out',source.path+'.basalt'].join(' ');
     };
@@ -408,6 +433,16 @@ function sourceDialog(id) {
       label.append(input);
       extra.append(label);
     }
+    if (recipe.kind==='exl3' && state.settings.features?.['0.11.0']) {
+      const label=el('label','','使用基础包的 n-gram 表（默认使用 Checkpoint）');
+      const input=el('input');
+      input.type='checkbox';
+      input.dataset.ngram='1';
+      input.checked=source.ngramFromBase===true;
+      input.onchange=preview;
+      label.prepend(input);
+      extra.append(label);
+    }
     preview();
   };
   type.onchange();
@@ -415,7 +450,7 @@ function sourceDialog(id) {
     const input = extra.querySelector('input');
     if (input && !input.reportValidity()) return;
     $('source-dialog').close();
-    void invoke('model:convert', id, type.value, {...selected(),maxPartGb:input?.valueAsNumber});
+    void invoke('model:convert', id, type.value, {...selected(),maxPartGb:input?.valueAsNumber,ngramFromBase:extra.querySelector('[data-ngram]')?.checked});
   };
   $('source-dialog').showModal();
 }
@@ -463,6 +498,7 @@ $('converter-guide').onclick = () => {
   const names = [...groups.keys()].sort((a,b)=>a.localeCompare(b,'en',{numeric:true}));
   select.replaceChildren(new Option('全部模型（' + names.length + '）',''), ...names.map(name=>new Option(name,name)));
   const description = (key,id) => {
+    if (key==='drafter' && id.startsWith('muse')) return 'Muse Glimmer NVFP4 Assistant 目录';
     if (key === 'drafter') return id.startsWith('gemma4') ? '对应的 Assistant 目录' :
       id === 'qwen38-27b' ? 'DFlash2 或 UBTree 目录' : 'DFlash2 目录';
     if (key === 'dspark' && state.settings.engineModern) return 'DSpark GGUF 或官方目录（配置、分词器、权重索引及含 mtp.* 的分片）';
@@ -481,6 +517,7 @@ $('converter-guide').onclick = () => {
           ['config.json', '全部 .safetensors 权重及配套索引'];
         if (kind === 'checkpoint' && !needs.includes('sections-from')) inputs.push('分词器文件');
         if (id.startsWith('inkling') && kind === 'checkpoint') inputs.push('mtp.safetensors','hf_quant_config.json','聊天模板');
+        if (id==='mistral5') inputs.splice(0,inputs.length,'params.json','tekken.json','全部 consolidated-*.safetensors');
         if (id==='deepseek-native') inputs.push('tokenizer_config.json','model.safetensors.index.json','chat_template.jinja');
         if (id==='ernie55') inputs.push('generation_config.json');
         if (id==='qwen38-fn') inputs.push('FP4-Local 需保留 tensors/ 子目录');
@@ -556,6 +593,13 @@ function renderModels() {
   }
   box.replaceChildren(...models.map(model => {
     const children = [];
+    const norm=s=>String(s || '').toLowerCase().replace(/[^a-z0-9]/g,'');
+    const info=state.launchConfig.modelInfo?.find(m=>m.packs?.includes(model.name) || (m.id && norm(model.name).includes(norm(m.id))));
+    if (info) {
+      const tag=pill(info.name);
+      tag.title='引擎文档 · '+[info.input?.join(' / '),info.maxContext && '上下文 '+info.maxContext,info.maxGpus && '最多 '+info.maxGpus+' 卡',info.recommend?.kv && '建议 KV '+info.recommend.kv.join(' / ')].filter(Boolean).join(' · ');
+      children.push(tag);
+    }
     if (model.missing) children.push(pill('文件丢失', 'amber'));
     if (!model.missing && model.id === selected) children.push(pill('已选用', 'green'));
     if (!model.missing && model.id !== selected) children.push(action('选用', 'model:select', model.id));
@@ -869,7 +913,7 @@ function renderReasoning(service) {
   const select = $('test-effort');
   const selected = select.value;
   const levels = profile?.levels ?? [];
-  $('test-effort-choices').replaceChildren(...[{ value: '', label: 'Default' }, ...levels].map(({ value, label }) => {
+  $('test-effort-choices').replaceChildren(...[{ value: '', label: profile?.defaultLabel?'Default ('+profile.defaultLabel+')':'Default' }, ...levels].map(({ value, label }) => {
     const choice = button(label, 'ghost');
     choice.dataset.effort = value;
     return choice;
@@ -973,6 +1017,11 @@ function renderMetrics() {
   const metric = el('div');
   metric.append(el('dt', '', '上下文'), el('dd', '', context));
   $('test-metrics').replaceChildren(metric);
+  if (selected?.inputs?.length) {
+    const support=el('div');
+    support.append(el('dt','','输入'),el('dd','',selected.inputs.map(k=>({text:'文本',image:'图片',video:'视频'})[k] || k).join(' / ')));
+    $('test-metrics').append(support);
+  }
 }
 
 function cleanError(error) {
@@ -1510,6 +1559,7 @@ const profileEditor = api && createProfileEditor({ api, el, button, pill, toast,
   navigate('docs');
   if (view === 'docs') void documentEditor.findSetting(key, paths);
 } });
+const tuningEditor = api && createTuningEditor({api,el,pill,toast,cleanError,profileEditor});
 const apiEditor = api && createApiEditor({ api, el, button, pill, copy, cleanError });
 if (api) bindLauncherUpdate({ api, el, cleanError, syncServiceBounds });
 renderMetrics();

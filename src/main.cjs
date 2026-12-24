@@ -49,6 +49,13 @@ const stateFile = join(dataDir, 'launcher.json');
 const transferFile = join(dataDir, 'transfers.json');
 const tokenFile = join(dataDir, 'huggingface-token.bin');
 const configFile = join(dataDir, 'basalt-config.json');
+const external = require('./config-sync.cjs').configSync(configFile,writeData);
+let configChange = null;
+async function checkExternal() {
+  const change = await external.check();
+  if (change?.revision!==configChange?.revision) { configChange=change; publish(); }
+  return change;
+}
 const liveKeyFile = join(dataDir, 'running-service-key');
 const updater = launcherUpdater(app, dataDir);
 const defaultKeyId = 'default';
@@ -137,16 +144,18 @@ const conversion = require('./source-library.cjs').library({
 function snapshot() {
   const latest = releaseList[0] ?? null;
   const { serviceKeyId, ...publicSettings } = settings;
+  publicSettings.features = tools8.features(settings.activeTag);
+  publicSettings.since = tools8.since;
   publicSettings.engineModern = tools8.modern(settings.activeTag);
   const documentation = documentedByRelease.get(settings.activeTag);
   return {
     conversionOptions: { recipes: Object.fromEntries(Object.entries(require('./recipes.cjs').recipes)
-      .filter(([id])=>id!==(publicSettings.engineModern?'deepseek-nv':'deepseek-native'))
+      .filter(([id])=>require('./recipes.cjs').supported(id,settings.activeTag) && id!==(publicSettings.engineModern?'deepseek-nv':'deepseek-native'))
       .map(([id,r])=>[id,publicSettings.engineModern?r:{...r,label:r.label.replace('1017 / 1214','1017')}])), fields: require('./recipes.cjs').fields },
     converter: conversion.script(), converterStatus: conversion.status(), version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
     startup: { supportsStartAtLogin, startAtLogin },
     service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
-    launchConfig: { discovery: documentation?.scan, file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
+    launchConfig: { configChange, modelInfo:documentation?.models, discovery: documentation?.scan, file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
       documentation: documentation && { status: documentation.status, matches: documentation.matches, where: documentation.where } },
     newer: Boolean(latest && (!settings.activeTag || catalog.compareVersions(latest.tag, settings.activeTag) > 0)),
     token: {
@@ -342,8 +351,15 @@ async function releaseParameters(tag,force=false) {
   const work = (async () => {
     const root = engineRoot(tag);
     const docs = await launch.readReleaseDocumentation(root);
+    docs.models = await readFile(join(root,'docs','models','models.json'),'utf8').then(text=>{
+      const {models}=JSON.parse(text);
+      return models.map(({id,name,input,maxContext,maxGpus,packs,recommend})=>({id,name,input,maxContext,maxGpus,packs,recommend}));
+    }).catch(()=>[]);
     try {
       docs.scan = await discovery.scan(root,tag,docs.pages,dataDir,writeData,force);
+      const previous = settings.installed.filter(v=>catalog.compareVersions(v,tag)<0).sort((a,b)=>catalog.compareVersions(b,a))[0];
+      await discovery.compareSchema(docs.scan,root,previous && {tag:previous,root:engineRoot(previous)})
+        .catch(err=>log('配置 Schema 比较失败 · '+err.message+'\n'));
     } catch (error) {
       docs.scan = {...discovery.discover({},docs.pages),errors:[error.message]};
     }
@@ -383,7 +399,7 @@ async function assistWithDocument(input) {
   if (!current || !service.reachable || !current.loadedAlias || service.phase === 'stopping') {
     throw new Error('请先启动服务并加载模型。');
   }
-  if (activeDocTask) throw new Error('已有文档请求在运行。');
+  if (activeDocTask || tuningTask || restarting) throw new Error('已有文档请求在运行。');
   const { mode, tag, path, id } = input;
   const language = String(input.language ?? '').trim();
   if (!language || language.length > 40 || /[\r\n]/.test(language)) throw new Error('请输入目标语言。');
@@ -552,6 +568,7 @@ async function activate(tag) {
     }
     if (!await engine.executableIn(engineRoot(tag))) throw new Error('目标引擎文件缺失，请重新安装该版本。');
     await releaseParameters(tag);
+    if (current && await checkExternal()) throw new Error('请先在启动配置中处理外部修改，当前服务仍在运行。');
     const plan = current && prepareLaunch(tag);
     if (plan) {
       for (const item of plan.models) {
@@ -899,7 +916,7 @@ async function discoverReasoning(current, model) {
   const alias = current.alias;
   current.reasoningRequested = alias;
   const profile = await inspectReasoning({...current}, model).catch(() => ({ family: '', levels: [], note: '' }));
-  if (runtime !== current || current.controller.signal.aborted || current.alias !== alias) return;
+  if (runtime !== current || current.controller.signal.aborted || current.alias !== alias || current.reasoning?.reported) return;
   current.reasoning = profile;
   setService({ reasoning: profile });
 }
@@ -919,7 +936,10 @@ function prepareLaunch(tag = settings.activeTag, source = settings) {
   }
   const scan = documentedByRelease.get(tag)?.scan;
   const config = tools8.adapt(launch.compileConfig(profile, models,scan), tag);
-  const skipped = [...launch.unavailableKeys(profile,scan)].filter(k=>
+  const unsupported = new Set(launch.unavailableKeys(profile,scan));
+  const enabled = tools8.features(tag);
+  for (const [v,keys] of Object.entries(tools8.since)) if (!enabled[v]) for (const k of keys) unsupported.add(k);
+  const skipped = [...unsupported].filter(k=>
     [profile.engine,profile.server,...models.map(m=>profile.models[m.id])].some(block=>block && Object.hasOwn(block,k)));
   const listening = launch.listenSettings(config);
   const web = config.server['web-port'] ? launch.listenSettings({server:{host:config.server['web-host'],port:config.server['web-port']}}) : null;
@@ -988,6 +1008,14 @@ function startService(plan) {
         await save();
         throw new Error('模型文件不存在：' + item.name);
       }
+      for (const entry of config.models) {
+        const dir = ({...config.engine,...entry})['kv-disk'];
+        if (dir) {
+          const path = resolve(root,dir);
+          await require('node:fs/promises').access(path,require('node:fs').constants.W_OK).catch(()=>{throw new Error('kv-disk 目录不存在或不可写 · '+path);});
+          if (!(await stat(path)).isDirectory()) throw new Error('kv-disk 需要目录。');
+        }
+      }
       await engine.checkPort(listening.host, listening.port);
       if (plan.web) await engine.checkPort(plan.web.host,plan.web.port);
       if (pythonPath) await engine.findPython(pythonPath, signal);
@@ -1004,7 +1032,8 @@ function startService(plan) {
         current.apiHeaders = { 'x-api-key': apiKey };
         if (!keyPath) await writeFile(liveKeyFile, apiKey + '\n', { mode: 0o600 });
       }
-      await writeData(configFile, JSON.stringify(config, null, 2));
+      await external.generate(config,tools8.features(tag)['0.11.0']);
+      await checkExternal();
       signal.throwIfAborted();
       log('启动 ' + service.tag + ' · ' + service.modelName + '\n');
       if (undocumented.length) log('当前发行文档未列出这些参数。由引擎验证：' + undocumented.join('、') + '\n');
@@ -1050,6 +1079,7 @@ async function restartService() {
   restarting = true;
   publish();
   try {
+    if (await checkExternal()) throw new Error('请先在启动配置中处理外部修改，当前服务仍在运行。');
     const plan = prepareLaunch();
     await stopService();
     if (!closing) startService(plan);
@@ -1110,8 +1140,8 @@ async function listModelFiles(repo) {
   const files = await catalog.getModelFiles(request, repo, getHfToken());
   let recovered = false;
   const current = tools8.modern(settings.activeTag);
-  const listing = files.filter(f => current ? f.doc !== 'deepseek-nv' :
-    f.doc !== 'deepseek-native' && !(f.doc === 'deepseek41' && f.path.includes('1214'))).map(file => {
+  const listing = files.filter(f => require('./recipes.cjs').supported(f.doc,settings.activeTag) && (current ? f.doc !== 'deepseek-nv' :
+    f.doc !== 'deepseek-native' && !(f.doc === 'deepseek41' && f.path.includes('1214')))).map(file => {
     const id = modelKey(file);
     remoteFiles.set(id, file);
     const task = transfers.get(id);
@@ -1152,8 +1182,12 @@ async function importLaunchConfig() {
   if (result.canceled) return;
   const path = result.filePaths[0];
   let config;
-  try { config = JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/, '')); }
+  try { config = require('./config-sync.cjs').parse(await readFile(path,'utf8')).config; }
   catch { throw new Error('无法读取 Basalt JSON 配置。'); }
+  return applyLaunchConfig(path,config,false);
+}
+
+async function applyLaunchConfig(path,config,sync) {
   if (config?.version !== 2 || !Array.isArray(config.models) ||
       ['engine', 'server'].some(key => config[key] != null && (typeof config[key] !== 'object' || Array.isArray(config[key])))) {
     throw new Error('请选择包含 models 数组的 Basalt v2 配置。');
@@ -1180,7 +1214,11 @@ async function importLaunchConfig() {
     ids.push(id);
     draft.models[id] = options;
   }
-  draft.cli = { ...settings.profile.cli, config: path };
+  if (sync) {
+    if (!ids.length && !config.server?.['mock-engine']) throw new Error('配置没有模型。');
+    for (const [id,block] of Object.entries(settings.profile.models)) if (!ids.includes(id)) draft.models[id]=block;
+    draft.cli = {...settings.profile.cli};
+  } else draft.cli = { ...settings.profile.cli, config: path };
   draft.server = config.server || {};
   draft.engine = config.engine || {};
   draft.extraModels = ids.slice(1);
@@ -1286,12 +1324,19 @@ function updateTestModels(current,patch) {
     Object.assign(patch,{reasoning:current.reasoning,contextLimit:row?.contextLength || null});
   }
   setService(patch);
-  if (alias && patch.phase==='running' && current.reasoningRequested!==alias) void discoverReasoning(current,model);
+  const reported = require('./reasoning.cjs').reportedReasoning(row?.reasoning,alias);
+  if (reported) {
+    current.reasoningRequested = alias;
+    if (JSON.stringify(current.reasoning)!==JSON.stringify(reported)) {
+      current.reasoning=reported;
+      setService({reasoning:reported});
+    }
+  } else if (alias && patch.phase==='running' && current.reasoningRequested!==alias) void discoverReasoning(current,model);
 }
 
 async function switchTestModel(id) {
   const current = runtime;
-  if (!current || !service.reachable || current.switchingTo || service.phase==='stopping' || activeTest)
+  if (!current || !service.reachable || current.switchingTo || service.phase==='stopping' || activeTest || tuningTask || restarting)
     throw new Error('请等待当前服务操作完成。');
   const target = service.availableModels?.find(m=>m.id===id);
   if (!target || target.status==='failed') throw new Error(target?.error || '模型不可用。');
@@ -1314,7 +1359,7 @@ async function switchTestModel(id) {
 async function testModel(input, filePaths = [], regenerate = false) {
   await testSessions.settle();
   if (!runtime || !service.reachable || !['running', 'loading'].includes(service.phase)) throw new Error('请等待 Basalt 服务就绪。');
-  if (activeTest) throw new Error('已有测试正在运行。');
+  if (activeTest || tuningTask || restarting) throw new Error('已有测试、调参或重启操作正在运行。');
   const session = testSessions.selected();
   if (!session || session.id !== input?.session) throw new Error('请重新选择测试会话。');
   const index = regenerate ? session.turns.findIndex(turn => turn.id === input.turn && !turn.userDeleted) : -1;
@@ -1348,7 +1393,8 @@ async function testModel(input, filePaths = [], regenerate = false) {
   try {
     const signal = AbortSignal.any([controller.signal, current.controller.signal, AbortSignal.timeout(900000)]);
     const contextLimit = service.availableModels?.find(m=>m.id===current.alias)?.contextLength || service.contextLimit || null;
-    const testRuntime = { ...current, contextSize: contextLimit ?? current.contextSize,
+    const inputs=service.availableModels?.find(m=>m.id===current.alias)?.inputs;
+    const testRuntime = { ...current, inputs, contextSize: contextLimit ?? current.contextSize,
       apiHeaders: { ...current.apiHeaders, 'x-session-id': session.id } };
     const options = sessionHarnessSettings(settings.harness, session.options);
     const result = await runHarness(testRuntime, { prompt, effort, customEffort, filePaths }, options, context, {
@@ -1409,6 +1455,97 @@ function profileHistory(mode, value, automatic = false) {
   });
   historyWrite = job.catch(()=>{});
   return job;
+}
+
+const tuning = require('./tuning.cjs');
+let tuningTask, pendingTune;
+function tuningRevision() {
+  return tuning.signature([settings.activeTag,settings.selectedModel,settings.profile,settings.pythonPath,
+    runtime?.instance,runtime?.alias,runtime?.modelRevision]);
+}
+
+function tuningAvailable() {
+  if (activeTest || activeDocTask || restarting || closing || runtime?.switchingTo || service.phase==='stopping')
+    throw new Error('请等待模型请求或服务操作完成。');
+}
+
+async function generateTune({id,goal,follow}) {
+  tuningAvailable();
+  if (tuningTask) throw new Error('正在生成调参方案。');
+  const rt=runtime;
+  if (!rt?.modern || service.phase!=='running' || !service.reachable || !rt.alias)
+    throw new Error('请先启动 0.8.0 或以上引擎并加载模型。');
+  const index=rt.modelIds.indexOf(id);
+  if (index<0 || ![settings.selectedModel,...settings.profile.extraModels].includes(id)) throw new Error('调参目标已变化，请刷新后重新选择。');
+  if (typeof goal!=='string' || !goal.trim() || goal.length>2000) throw new Error('请输入 1–2000 字的优化目标。');
+  const tag=settings.activeTag;
+  const stamp=tuningRevision();
+  const profile=structuredClone(settings.profile);
+  const previous=follow && pendingTune?.stamp===stamp && pendingTune.id===id ? pendingTune.previous:null;
+  pendingTune=null;
+  const controller=new AbortController();
+  tuningTask=controller;
+  const signal=AbortSignal.any([controller.signal,rt.controller.signal,AbortSignal.timeout(360000)]);
+  const inspect=async (candidate,action)=>{
+    signal.throwIfAborted();
+    if (stamp!==tuningRevision()) throw new Error('配置或模型已变化，请重新生成。');
+    const plan=prepareLaunch(tag,{profile:candidate,selectedModel:settings.selectedModel});
+    const slot=plan.models.findIndex(m=>m.id===id);
+    if (slot<0) throw new Error('找不到调参目标。');
+    return tools8.inspect({root:plan.root,config:plan.config,base:plan.basePython,custom:plan.pythonPath,
+      dir:dataDir,action,index:slot,log,signal});
+  };
+  try {
+    if (await checkExternal()) throw new Error('请先在启动配置中处理外部修改。');
+    const model=rt.models[index].name;
+    const live=service.availableModels?.find(m=>m.id===rt.alias);
+    const result=await tuning.generate({runtime:rt,profile,id,model,tag,goal:goal.trim(),hardware,
+      live:rt.modelIds.length===1 || rt.entries[index]?.alias===rt.alias?live:null,
+      scan:documentedByRelease.get(tag)?.scan,inspect,stream:engine.streamTest,signal,previous,
+      notify:step=>send('desktop:tuning-step',step)});
+    if (stamp!==tuningRevision()) throw new Error('配置或模型已变化，请重新生成。');
+    const {next,...review}=result;
+    const token=randomUUID();
+    pendingTune={token,id,model,stamp,next,review,previous:{goal,answer:{reason:review.reason,
+      changes:Object.fromEntries(review.changes.map(c=>[c.key,c.value])),errors:review.errors}}};
+    return {...review,token,model,tag};
+  } finally { tuningTask=null; }
+}
+
+async function commitTune(token,undo=false) {
+  tuningAvailable();
+  if (tuningTask) throw new Error('请等待调参完成。');
+  const record=undo?settings.tuningUndo:pendingTune;
+  if (!record || record.token!==token || (undo ? record.tag!==settings.activeTag :
+    !record.review.valid || record.stamp!==tuningRevision() || service.phase!=='running'))
+    throw new Error('方案已失效，请重新生成或在启动配置中查看快照。');
+  const stamp=tuningRevision();
+  const previous={profile:settings.profile,selectedModel:settings.selectedModel,tag:settings.activeTag};
+  const oldUndo=settings.tuningUndo;
+  const profile=undo?tuning.restore(previous.profile,record):record.next;
+  const plan=prepareLaunch(settings.activeTag,{profile,selectedModel:previous.selectedModel});
+  const changes=undo?record.changes:record.review.changes;
+  const describe=c=>c.key+'    '+(undo?String(c.value)+' → '+(c.source==='模型'?c.old:'继承 / 默认'):(c.old??'默认')+' → '+c.value);
+  restarting=true;
+  publish();
+  try {
+    const label=undo?'回滚并重启':'应用并重启';
+    const response=await dialog.showMessageBox(window,{type:'question',buttons:['取消',label],cancelId:0,defaultId:0,noLink:true,
+      message:label+' · '+record.model+'？',detail:changes.map(describe).join('\n')+'\n\n将保存当前配置快照并中断服务中的请求。'});
+    if (response.response!==1) return false;
+    if (await checkExternal()) throw new Error('请先处理外部配置修改。');
+    await profileHistory('save',previous);
+    if (closing || stamp!==tuningRevision() || activeTest || activeDocTask || service.phase==='stopping') throw new Error('服务状态或配置已变化，未应用方案。');
+    settings.profile=profile;
+    settings.tuningUndo=undo?null:{token:randomUUID(),id:record.id,tag:settings.activeTag,model:record.model,
+      time:Date.now(),changes,hadBlock:Object.hasOwn(previous.profile.models,record.id)};
+    try { await save(); }
+    catch (error) {settings.profile=previous.profile;settings.tuningUndo=oldUndo;throw error;}
+    pendingTune=null;
+    await stopService();
+    if (!closing) startService(plan);
+    return true;
+  } finally { restarting=false;publish(); }
 }
 
 function bindHandlers() {
@@ -1488,13 +1625,17 @@ function bindHandlers() {
       await saveDownloads();
       publish();
     },
+    'tuning:generate': generateTune,
+    'tuning:cancel': ()=>tuningTask?.abort(),
+    'tuning:apply': token=>commitTune(token),
+    'tuning:rollback': token=>commitTune(token,true),
     'profile:inspect': async ({ action, draft, model, reclaim }) => {
       const tag = settings.activeTag;
       if (!tools8.modern(tag)) throw new Error('需要 0.8.0 或更高版本。');
       const scan = documentedByRelease.get(tag)?.scan;
       const profile = launch.normalizeProfile(draft.profile,settings.models.map(m=>m.id),scan);
       const ids = [...new Set([draft.selectedModel, ...profile.extraModels].filter(Boolean))];
-      const config = ids.length ? launch.compileConfig(profile,ids.map(getModel),scan) : null;
+      const config = ids.length ? tools8.adapt(launch.compileConfig(profile,ids.map(getModel),scan),tag) : null;
       if (!config && action !== 'doctor') throw new Error('请先选择模型。');
       return tools8.inspect({root:engineRoot(tag),config,base:settings.pythonPath,custom:profile.cli.python,
         folder:existsSync(settings.modelDir)?settings.modelDir:null,dir:dataDir,action,index:Math.max(0,ids.indexOf(model)),reclaim,log});
@@ -1512,7 +1653,14 @@ function bindHandlers() {
       return {command:launch.commandLine(executable,args),cwd:plan.root,config:plan.config,
         skipped:plan.skipped,platform:process.platform,temporaryKey:Boolean(plan.key)};
     },
-    'profile:import': importLaunchConfig,
+    'profile:directory': async () => (await dialog.showOpenDialog(window,{properties:['openDirectory','createDirectory']})).filePaths[0],
+    'profile:external': async (revision,mode) => {
+      if (!['import','keep'].includes(mode)) throw new Error('请选择同步方式。');
+      await profileHistory('save',{profile:settings.profile,selectedModel:settings.selectedModel});
+      await external.accept(revision,mode==='import'?config=>applyLaunchConfig(configFile,config,true):null);
+      await checkExternal();
+    },
+    'profile:import': () => importLaunchConfig(),
     'profile:api-key': setApiKey,
     'profile:save': saveLaunchProfile,
     'docs:catalog': tag => [...selectedDocumentation(tag).keys()].sort((a, b) => a.localeCompare(b, 'en')),
@@ -1652,7 +1800,7 @@ function bindHandlers() {
   }
 }
 
-function createWindow(isolatedServiceSession) {
+async function createWindow(isolatedServiceSession) {
   window = new BrowserWindow({
     title: 'Basalt Launcher', icon: iconPath, width: 1280, height: 860, minWidth: 780, minHeight: 620,
     backgroundColor: '#11151c', autoHideMenuBar: true, show: false,
@@ -1664,16 +1812,25 @@ function createWindow(isolatedServiceSession) {
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.on('close', windowClose.close);
-  window.once('ready-to-show', () => {
-    window.show();
-    void updater.acknowledge().catch(error => log('更新确认失败：' + error.message + '\n'));
+  const mainWindow = window;
+  mainWindow.once('ready-to-show', () => {
+    updater.progress('first paint');
+    if (!mainWindow.isDestroyed()) mainWindow.show();
   });
+  mainWindow.webContents.once('render-process-gone',(_event,details)=>updater.progress('renderer exited · '+details.reason));
+  mainWindow.webContents.once('did-fail-load',(_event,code)=>updater.progress('load failed · '+code));
   window.once('closed', () => {
     serviceView.close();
     serviceView = null;
     window = null;
   });
-  void window.loadFile(page);
+  updater.progress('loading window');
+  await mainWindow.loadFile(page);
+  if (closing || mainWindow.isDestroyed()) return;
+  // A hidden or occluded window may not receive a first paint before the update deadline.
+  if (!mainWindow.isVisible()) mainWindow.show();
+  updater.progress('window loaded');
+  await updater.acknowledge();
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -1690,13 +1847,18 @@ else {
     await remoteSession.setProxy(proxyConfig(settings.proxy));
     await Promise.all([restoreDownloads(), restoreToken(), restoreApiKey()]);
     bindHandlers();
-    createWindow(await serviceSession());
+    await checkExternal().catch(e=>log(e.message));
+    setInterval(()=>void checkExternal().catch(e=>log(e.message)),5000).unref();
+    updater.progress('settings loaded');
+    await createWindow(await serviceSession());
+    if (closing || !window) return;
     autoStartSavedService();
     void refreshHardware();
     setInterval(() => void refreshServiceMetrics(), 5000).unref();
     if (settings.autoCheck || settings.autoInstall) void checkReleases();
     setInterval(() => { if (settings.autoCheck || settings.autoInstall) void checkReleases(); }, 60 * 60 * 1000).unref();
   }).catch(error => {
+    updater.progress('startup failed · '+(error.code || error.name));
     dialog.showErrorBox('Basalt Launcher', error.message);
     app.quit();
   });

@@ -17,6 +17,16 @@ The screenshots use sample settings, logs, and metrics. [Launch configuration an
 
 Launch settings support per-model overrides and show where each value comes from. Model Test supports multiple chats, attachments, workspace tools, and streaming performance metrics. The engine documentation is searchable inside the app.
 
+## Basalt 0.11
+
+After generating the engine configuration, the launcher checks for external edits every five seconds and before overwriting it. Review changes from the web console under Launch settings. Importing replaces your draft. Both choices back up the original file. Comments move to the top when the file is regenerated. Restart the service to apply changes.
+
+Launch settings compare the selected release with an older installed engine when both provide schemas. GPU planning reports available physical memory and remaining commit separately on Windows. Model testing reads effort tiers, supported inputs and timing data from the running server.
+
+## AI tuning assistant
+
+When the service is reachable, open the assistant under Dashboard. With a model loaded on Basalt 0.8.0 or newer, choose the target model and describe a goal. The local Harness session has no file, command or web tools. Review the proposed model overrides, configuration check and GPU plans before confirming a restart. The planner uses currently available memory. Undo the last tuning from Launch settings even if the service fails to start.
+
 ## Session storage and queues
 
 Each session has a separate queue. Switching sessions keeps the running request alive. Only the selected session continues automatically when its model matches. Resume other queues manually. Queued messages and attachment paths survive a restart in a paused state. Drafts stay in memory.

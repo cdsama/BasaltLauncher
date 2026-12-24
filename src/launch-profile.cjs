@@ -47,6 +47,11 @@ function normalizeHost(value) {
 function normalizeValue(key, raw, option = fields[key]) {
   if (!option) return raw;
   const fail = () => { throw new Error(key + ' 的取值无效。可用值或范围：' + option.range); };
+  if (key === 'peer-reserve-mib') {
+    const parts = Array.isArray(raw) ? raw : String(raw).split(',');
+    if (!parts.length || !parts.every(x=>/^\d+$/.test(String(x).trim()) && Number.isSafeInteger(Number(x)))) return fail();
+    return parts.length===1 && !Array.isArray(raw) ? Number(parts[0]) : parts.map(Number);
+  }
   if (key === 'kv-pool') {
     const v = String(raw).trim();
     if (['on','true'].includes(v)) return true;

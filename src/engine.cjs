@@ -210,7 +210,9 @@ async function modelList(runtime,signal) {
   const rows = Array.isArray(result) ? result : result.data ?? result.models;
   if (!Array.isArray(rows)) throw new Error('模型列表格式无效。');
   return rows.filter(m=>typeof m?.id==='string' && m.id).map(m=>({
-    id:m.id, ...(m.asleep ? {asleep:true} : {}), ...(m.basalt?.gpu_ids ? {gpus:m.basalt.gpu_ids} : {}), status:typeof m.status==='string' ? m.status : m.status?.value || '',
+    ...(Array.isArray(m.architecture?.input_modalities)?{inputs:m.architecture.input_modalities}:{}),
+    ...(Array.isArray(m.kv?.supported)?{kv:m.kv.supported,defaultKv:m.kv.default}:{}),
+    id:m.id, ...(m.reasoning ? {reasoning:m.reasoning} : {}), ...(m.asleep ? {asleep:true} : {}), ...(m.basalt?.gpu_ids ? {gpus:m.basalt.gpu_ids} : {}), status:typeof m.status==='string' ? m.status : m.status?.value || '',
     contextLength:Number.isSafeInteger(m.context_length) ? m.context_length : null,
     error:String(m.status?.error || m.error?.message || m.error || '').slice(0,500)
   }));
@@ -296,7 +298,7 @@ async function streamTest(runtime, input, signal, emit) {
   }
   let output = '';
   let reasoning = '';
-  let usage;
+  let usage, timings;
   let finish;
   const toolCalls = new Map();
   const mergedDelta = {};
@@ -365,6 +367,7 @@ async function streamTest(runtime, input, signal, emit) {
       emit({ content, reasoning: thought, ttft: first - started });
     }
     usage = data.usage || usage;
+    if (data.timings) timings = {...timings,...data.timings};
     finish = choice?.finish_reason || finish;
   }
   for await (const chunk of response.body) {
@@ -376,7 +379,7 @@ async function streamTest(runtime, input, signal, emit) {
     }
   }
   consume(buffer + decoder.decode());
-  if (!output && !reasoning && !toolCalls.size && !omittedToolCalls) throw new Error('Basalt 完成了请求，但没有返回任何文本。');
+  if (!output && !reasoning && !toolCalls.size && !omittedToolCalls) throw new Error('Basalt 未返回正文、思考或工具调用 · finish_reason='+(finish || '未知')+(finish==='length'?'，已达到生成限制，未完成的工具调用可能被引擎丢弃。':''));
   // Keep the model's arguments and IDs before validation or generating fallback IDs.
   if (mergedDelta.tool_calls) {
     for (const [index, call] of toolCalls) {
@@ -384,11 +387,12 @@ async function streamTest(runtime, input, signal, emit) {
         function: { name: call.function.name, arguments: call.problem ? '[omitted: argument limit]' : call.function.arguments } });
     }
   }
-  const mergedResponse = { choices: [{ index: choiceIndex, delta: mergedDelta, finish_reason: finish }], usage };
+  const mergedResponse = { choices: [{ index: choiceIndex, delta: mergedDelta, finish_reason: finish }], usage, ...(timings?{timings}:{}) };
   const seenIds = new Set();
   const calls = [...toolCalls.values()].map(call => {
     if (!/^[\w-]+$/.test(call.id) || seenIds.has(call.id)) call.id = 'call_' + randomUUID();
     seenIds.add(call.id);
+    if (finish==='length') call.problem='生成达到长度限制，已阻止执行可能不完整的工具调用。';
     if (!/^[\w-]{1,64}$/.test(call.function.name)) {
       call.function.name = 'unknown_tool';
       call.function.arguments = '{}';
@@ -406,7 +410,7 @@ async function streamTest(runtime, input, signal, emit) {
   const ended = performance.now();
   finishThinking(ended);
   return {
-    thinkingDuration, mergedResponse, output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
+    timings, thinkingDuration, mergedResponse, output, reasoning, finish, toolCalls: calls, omittedToolCalls, duration: ended - started, ttft: first === null ? null : first - started,
     promptTokens: usage?.prompt_tokens ?? null, completionTokens: usage?.completion_tokens ?? null,
     rate: usage?.completion_tokens > 1 && ended > first ? (usage.completion_tokens - 1) * 1000 / (ended - first) : null
   };

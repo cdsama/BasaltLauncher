@@ -5,7 +5,8 @@ const actions = [
   'release:link', 'release:choose', 'release:import',
   'model:source', 'model:convert', 'model:resplit', 'model:discard', 'model:converter-download', 'model:converter-status', 'model:converter-files', 'model:import', 'model:select', 'model:remove', 'model:folder',
   'market:search', 'market:files', 'market:download', 'market:source-only', 'market:token', 'transfer:pause', 'transfer:clear',
-  'profile:inspect', 'profile:history', 'profile:catalog', 'profile:scan', 'profile:preview', 'profile:import', 'profile:api-key', 'profile:save',
+  'tuning:generate', 'tuning:apply', 'tuning:cancel', 'tuning:rollback',
+  'profile:inspect', 'profile:history', 'profile:catalog', 'profile:scan', 'profile:preview', 'profile:external', 'profile:directory', 'profile:import', 'profile:api-key', 'profile:save',
   'docs:catalog', 'docs:page', 'docs:image', 'docs:search', 'docs:assist', 'docs:cancel', 'docs:open-link',
   'settings:save', 'settings:launcher', 'settings:startup', 'settings:proxy', 'settings:directory', 'settings:python', 'settings:diagnose', 'settings:locale', 'settings:harness',
   'settings:platforms', 'settings:config-docs', 'settings:api-docs', 'settings:data',
@@ -36,7 +37,7 @@ desktop['test:save-queues'] = jobs => ipcRenderer.invoke('test:save-queues', job
 })));
 desktop['test:run'] = (input, files = []) => ipcRenderer.invoke('test:run', input, files.map(filePath));
 desktop['launcher-update:drop'] = file => ipcRenderer.invoke('launcher-update:inspect', webUtils.getPathForFile(file));
-for (const event of ['state', 'log', 'log-reset', 'test-delta', 'test-timeline', 'test-tool', 'test-approval', 'service-page-status', 'api-event', 'docs-progress', 'launcher-update-progress']) {
+for (const event of ['state', 'tuning-step', 'log', 'log-reset', 'test-delta', 'test-timeline', 'test-tool', 'test-approval', 'service-page-status', 'api-event', 'docs-progress', 'launcher-update-progress']) {
   desktop['on:' + event] = callback => ipcRenderer.on('desktop:' + event, (_event, value) => callback(value));
 }
 contextBridge.exposeInMainWorld('desktop', desktop);

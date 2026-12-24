@@ -8,7 +8,32 @@ const catalog = require('./catalog.cjs');
 
 const modern = tag => !!tag && catalog.compareVersions(tag, 'v0.8.0') >= 0;
 const serverKeys = ['web-port','web-host','max-loaded-models','max-queue','queue-timeout'];
+const since = {
+  '0.9.0':['pool-spread','conversation-idle-seconds','no-prompt-split'],
+  '0.11.0':['vision-cache-mib','kv-disk','conversation-cache-park-mode','conversation-cache-page-lock','reasoning-wrap-up','listen-fd','diag-tensor-link']
+};
+function features(tag) {
+  return Object.fromEntries(Object.keys(since).concat('0.10.0').map(v=>[v, catalog.compareVersions(tag,v)>=0]));
+}
 function adapt(config, tag) {
+  const enabled = features(tag);
+  for (const [version,keys] of Object.entries(since)) if (!enabled[version])
+    for (const block of [config.server,config.engine,...config.models]) for (const key of keys) delete block[key];
+  if (config.server['listen-fd']!=null) throw new Error('桌面启动无法传递监听文件描述符，请清除 listen-fd。');
+  for (const model of config.models) {
+    const cfg = {...config.engine,...model};
+    const reserve = cfg['peer-reserve-mib'];
+    const cards = String(cfg.gpu ?? '').split(',');
+    if (Array.isArray(reserve)) {
+      if (!enabled['0.9.0']) throw new Error('旧版引擎的 peer-reserve-mib 仅支持单个整数。');
+      if (cards.length>1 && reserve.length!==cards.length-1) throw new Error('peer-reserve-mib 请按 GPU 顺序为每张副卡填写一个数值。');
+    }
+    if (cfg['kv-disk'] && (cfg.kv!=='int8' || !(cfg['kv-resident']>=20480) || cfg['max-running']>1))
+      throw new Error('kv-disk 需要 kv=int8、kv-resident ≥ 20480 和单会话。请在启动配置中应用磁盘缓存参数。');
+    if (enabled['0.11.0'] && cfg['gpu-mode']==='tensor' && cfg.gpu!=='all' && cards.length!==2)
+      throw new Error('tensor 模式需要指定两张 GPU，仅支持 Qwen4-35B-A3B 和 Mistral 5 Nano。');
+    if (cfg['diag-tensor-link'] && cfg['gpu-mode']!=='tensor') throw new Error('diag-tensor-link 仅用于 tensor 模式。');
+  }
   const current = modern(tag);
   if (!current) for (const key of serverKeys) delete config.server[key];
   for (const block of [config.engine,...config.models]) {
@@ -21,7 +46,7 @@ function adapt(config, tag) {
   return config;
 }
 const webPaths = new Set(('/ /api-monitor /status /api/state/stream /api/logs /api/logs/stream /api/monitor /api/monitor/clear ' +
-  '/api/pricing /api/totals-reset /api/docs/search /api/docs/read /api/salty/config /load /unload /sleep /wake /models/load ' +
+  '/api/pricing /api/totals-reset /api/docs/search /api/docs/read /api/salty/config /api/salty/propose /api/salty/save /api/config/read /api/config/check /api/config/merge /api/config/save /pause /load /unload /sleep /wake /models/load ' +
   '/models/unload /v1/load /v1/unload /v1/vram /v1/trace /v1/cache/clear').split(' '));
 const origin = (runtime,path) => webPaths.has(path) ? runtime.webUrl || runtime.url : runtime.url;
 
@@ -45,10 +70,10 @@ async function signedAsset(request,tag) {
   if (!responses.every(r=>r.ok)) throw new Error('无法获取官方签名清单，请检查网络和代理。');
   return verifyManifest(Buffer.from(await responses[0].arrayBuffer()),await responses[1].text(),tag);
 }
-async function inspect({root,config,custom,base,folder,dir,action,index=0,reclaim='',log}) {
+async function inspect({root,config,custom,base,folder,dir,action,index=0,reclaim='',log,signal}) {
   const exe = await engine.executableIn(root);
   if (!exe || !await engine.usesUv(root)) throw new Error('此功能需要 Basalt 0.8.0 或更高版本。');
-  const opts = { cwd:root, env:await engine.engineEnvironment(),timeout:120000,accepted:[0,1,78] };
+  const opts = { signal, cwd:root, env:await engine.engineEnvironment(),timeout:120000,accepted:[0,1,78] };
   const run = async args => {
     const text = await engine.run(exe,args,opts);
     try { return JSON.parse(text); } catch { throw new Error(text.slice(-1000) || '引擎未返回 JSON。'); }
@@ -74,7 +99,14 @@ async function inspect({root,config,custom,base,folder,dir,action,index=0,reclai
       if (!/^\d+:\d+(,\d+:\d+)*$/.test(reclaim)) throw new Error('回收显存格式为 0:2048,1:1024');
       args.push('--plan-reclaim-mib',reclaim);
     }
-    return { ...await run(args), skipped, args };
+    const result = await run(args);
+    if (process.platform==='win32') {
+      const script = 'Get-CimInstance Win32_PerfFormattedData_PerfOS_Memory | Select-Object AvailableBytes,CommitLimit,CommittedBytes | ConvertTo-Json -Compress';
+      const windows = await engine.run(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
+        ['-NoProfile','-NonInteractive','-Command',script],{signal,timeout:12000}).then(text=>JSON.parse(text.trim())).catch(error=>{log?.('系统内存计数器不可用 · '+error.message+'\n');return null;});
+      if (windows?.CommitLimit>0) result.windows=windows;
+    }
+    return { ...result, skipped, args };
   }
   if (!custom) await engine.preparePython(root,base,AbortSignal.timeout(900000),log);
   const file = join(dir,'check-'+randomUUID()+'.json');
@@ -90,9 +122,9 @@ async function prometheus(runtime) {
   if (!r.ok) return null;
   const totals = {};
   for (const line of (await r.text()).split('\n')) {
-    const hit = /^basalt_(kv_cache_used_tokens|kv_cache_capacity_tokens|request_slots|requests_running|kv_refused_total|request_queue_time_seconds_sum|request_queue_time_seconds_count)(?:\{.*\})?\s+([\d.eE+-]+)/.exec(line);
+    const hit = /^basalt_(kv_cache_used_tokens|kv_cache_capacity_tokens|request_slots|requests_running|conversation_cache_locked_bytes|conversation_cache_lock_skipped_bytes_total|conversation_parking_decisions_total|kv_refused_total|request_queue_time_seconds_sum|request_queue_time_seconds_count)(?:\{.*\})?\s+([\d.eE+-]+)/.exec(line);
     if (hit && Number.isFinite(+hit[2])) totals[hit[1]] = (totals[hit[1]] || 0) + Number(hit[2]);
   }
   return totals;
 }
-module.exports = { prometheus, modern, adapt, origin, inspect, signedAsset, verifyManifest, serverKeys };
+module.exports = { since, features, prometheus, modern, adapt, origin, inspect, signedAsset, verifyManifest, serverKeys };

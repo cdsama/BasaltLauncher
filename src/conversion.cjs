@@ -44,6 +44,12 @@ function plans(files) {
     const inputs = files.filter(f => safeInput(f.path) && ((!f.path.includes('/') && !/\.(gguf|md)$/i.test(f.path)) ||
       f.path === 'README.md' || /^tensors\/[\w.-]+\.safetensors$/i.test(f.path)));
     const has = pattern => inputs.some(f => pattern.test(f.path));
+    if (checkpoint==='mistral5') {
+      const source = inputs.filter(f=>/^(?:params\.json|tekken\.json|consolidated-[\w.-]+\.safetensors)$/.test(f.path));
+      if (source.length>=3 && has(/^params\.json$/) && has(/^tekken\.json$/) && has(/^consolidated-.*\.safetensors$/))
+        add(checkpoint,repo.split('/')[1],source,recipes[checkpoint].label);
+      return result;
+    }
     if (recipes[checkpoint].kind === 'exl3') {
       if (has(/\.(safetensors|exl3)$/i) && has(/^config\.json$/)) add(checkpoint,repo.split('/')[1],inputs,recipes[checkpoint].label);
       return result;
@@ -90,6 +96,11 @@ function args(plan, dir, output) {
   const recipe = recipes[plan.doc];
   if (!recipe) throw new Error('请选择转换方案。');
   const argv = ['--'+recipe.kind, recipe.kind === 'gguf' ? path(plan.inputs[0]) : dir, ...recipe.flags];
+  if (recipe.kind==='exl3' && plan.ngramFromBase!=null) {
+    const index = argv.indexOf('--ngram-from-base');
+    if (!plan.ngramFromBase && index>=0) argv.splice(index,1);
+    if (plan.ngramFromBase && index<0) argv.push('--ngram-from-base');
+  }
   for (const key of [...recipe.needs,...recipe.optional]) {
     let value = plan.attachments?.[key];
     if (value === undefined && ['dspark','mmproj'].includes(key)) {

@@ -115,8 +115,11 @@ try {
     $deadline = [DateTime]::UtcNow.AddSeconds(75)
     $ready = Join-Path $work 'ready'
     while ($true) {
-        if ($newProcess.HasExited -or [DateTime]::UtcNow -gt $deadline) {
-            throw 'The new application did not open its main window.'
+        if ($newProcess.HasExited) {
+            throw ('The new launcher exited before startup confirmation. Exit code ' + $newProcess.ExitCode)
+        }
+        if ([DateTime]::UtcNow -gt $deadline) {
+            throw 'Launcher startup confirmation timed out. See launcher-update-startup.log.'
         }
         if ((Test-Path -LiteralPath $ready -PathType Leaf) -and [IO.File]::ReadAllText($ready) -eq $planData.version) { break }
         Start-Sleep -Milliseconds 250

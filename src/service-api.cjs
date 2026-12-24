@@ -38,7 +38,8 @@ const groups = [
     ], { id: 'chatcmpl-…', choices: [{ message: { role: 'assistant', content: '你好' }, finish_reason: 'stop' }], usage: { prompt_tokens: 12, completion_tokens: 2 } }),
     post('/v1/responses', 'Responses 生成', { model: alias, input: prompt, max_output_tokens: 256, stream: false }, [
       model, ['input', '字符串或数组 · 必填', '文本或输入项'], ['instructions', '字符串', '系统指令'],
-      ['max_output_tokens / reasoning / text / include', '整数 / 对象 / 对象 / 数组', '生成上限、思考、结构化输出及返回字段'],
+      ['max_output_tokens / text / include', '整数 / 对象 / 数组', '生成上限、结构化输出及返回字段'],
+      ['reasoning','对象','0.10+ 的 summary 可选 auto、concise、detailed（返回摘要通道），none 或不填则使用 reasoning_text。示例 {"summary":"auto"}'],
       stream, toolFields, ...sample
     ], { id: 'resp_…', status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: '你好' }] }], usage: { input_tokens: 12, output_tokens: 2 } }),
     post('/v1/completions', '纯文本续写', { model: alias, prompt, max_tokens: 64, stream: false }, [

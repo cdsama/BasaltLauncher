@@ -173,6 +173,9 @@ function createHarnessEditor({ api, el, active, onDelete, onSession, onError, on
     const seconds = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(2) + ' s' : '—';
     const rows = [
       ['生成速度', Number.isFinite(turn.rate) ? turn.rate.toFixed(1) + ' tok/s' : '—'],
+      ...(turn.readRate>0 ? [['预填充',turn.readRate.toFixed(1)+' tok/s'],['读取耗时',seconds(turn.readMs)]]:[]),
+      ...(Number.isFinite(turn.cacheTokens)?[['缓存命中',turn.cacheTokens.toLocaleString()+' tokens']]:[]),
+      ...(turn.finish==='length'?[['结束原因','达到长度限制']]:[]),
       ['TTFT', seconds(turn.ttft)],
       ['思考耗时', seconds(turn.thinkingDuration)],
       ['总耗时', seconds(turn.duration)],

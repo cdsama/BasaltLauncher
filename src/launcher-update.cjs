@@ -249,18 +249,43 @@ function launcherUpdater(app, dataDir) {
     } finally { busy = false; }
   }
 
+  const flag = '--basalt-launcher-update-ready=';
+  const token = process.argv.find(value => value.startsWith(flag))?.slice(flag.length);
+  const updating = canUpdate && /^\.basalt-launcher-update-[a-z0-9]{6,32}$/i.test(token || '');
+  const diagnosticFile = join(dataDir,'launcher-update-startup.log');
+  function progress(step) {
+    if (!updating) return;
+    try {
+      require('original-fs').appendFileSync(diagnosticFile,new Date().toISOString()+' '+version+' '+step+'\n',{mode:0o600});
+    } catch { /* Diagnostics must not block startup. */ }
+  }
+  progress('process started');
   async function acknowledge() {
-    if (!canUpdate) return;
-    const flag = '--basalt-launcher-update-ready=';
-    const token = process.argv.find(value => value.startsWith(flag))?.slice(flag.length);
-    if (!token || !/^\.basalt-launcher-update-[a-z0-9]{6,32}$/i.test(token)) return;
-    const root = dirname(await realpath(process.execPath));
-    const stage = join(root, token);
-    const plan = JSON.parse(await readFile(join(stage, 'plan.json'), 'utf8'));
-    if (plan.root === root && plan.version === version) await writeFile(join(stage, 'ready'), version, { flag: 'wx' });
+    if (!updating) return;
+    for (let attempt=0; attempt<12; attempt++) {
+      try {
+        const root = dirname(await realpath(process.execPath));
+        const stage = join(root,token);
+        if ((await lstat(stage)).isSymbolicLink()) throw new Error('更新目录不允许为链接。');
+        const plan = JSON.parse(await readFile(join(stage,'plan.json'),'utf8'));
+        if (typeof plan.root!=='string' || root.toLowerCase()!==plan.root.toLowerCase() || plan.version!==version)
+          throw new Error('更新目录或目标版本不匹配。');
+        const ready = join(stage,'ready');
+        try { await writeFile(ready,version,{flag:'wx'}); }
+        catch (error) {
+          if (error.code!=='EEXIST' || await readFile(ready,'utf8')!==version) throw error;
+        }
+        progress('ready confirmed');
+        return;
+      } catch (error) {
+        progress('confirmation '+(attempt+1)+' failed · '+(error.code || error.name));
+        if (attempt===11 || !['EBUSY','EPERM','EACCES','ENOENT','EMFILE'].includes(error.code)) throw error;
+        await delay(350);
+      }
+    }
   }
 
-  return { info, inspect, downloadRelease, stopDownload, shutdown, cancel: () => busy ? Promise.resolve() : cancel(), apply, acknowledge };
+  return { progress, updating, info, inspect, downloadRelease, stopDownload, shutdown, cancel: () => busy ? Promise.resolve() : cancel(), apply, acknowledge };
 }
 
 module.exports = { launcherUpdater };

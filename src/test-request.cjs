@@ -82,6 +82,8 @@ async function buildTestBody(runtime, input, signal) {
     content = prompt ? [{ type: 'text', text: prompt }] : [];
     let mediaBytes = 0;
     for (const file of attachments) {
+      if (file.kind!=='document' && runtime.inputs?.length && !runtime.inputs.includes(file.kind))
+        throw new Error('当前服务未启用'+(file.kind==='image'?'图片':'视频')+'输入。请检查模型及 vision 设置。');
       if (file.kind === 'document') {
         const details = { filename: file.name, file_data: 'data:' + file.mime + ';base64,' };
         content.push({ type: 'file', file: details });

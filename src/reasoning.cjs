@@ -93,4 +93,11 @@ async function inspectReasoning(runtime, model, request = fetch) {
   return capabilities(verified);
 }
 
-module.exports = { documentedReasoning, effortFields, inspectReasoning };
+function reportedReasoning(info,family) {
+  if (!Array.isArray(info?.supported_efforts)) return null;
+  const values = [...new Set(info.supported_efforts.filter(v=>typeof v==='string' && /^[a-z][a-z0-9_-]{0,31}$/.test(v)))];
+  const levels = values.map(value=>({value,label:labels[value] || value}));
+  return {family,levels,reported:true,defaultLabel:levels.find(l=>l.value===info.default_effort)?.label || ''};
+}
+
+module.exports = { reportedReasoning, documentedReasoning, effortFields, inspectReasoning };

@@ -17,6 +17,7 @@
   <script src="harness-markdown.js" defer></script>
   <script src="timeline.js" defer></script>
   <script src="harness.js" defer></script>
+  <script src="tuning.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -25,6 +26,7 @@
     <nav id="nav" aria-label="页面导航">
       <button data-view="dashboard" class="active"><i class="ph ph-squares-four"></i>工作台</button>
       <button data-view="service" class="nav-child" id="service-nav" hidden><i class="ph ph-browser"></i>服务状态</button>
+      <button data-view="tuning" class="nav-child" id="tuning-nav" hidden><i class="ph ph-sparkle"></i>AI 调参助手</button>
       <button data-view="api" class="nav-child" id="api-nav" hidden><i class="ph ph-brackets-curly"></i>API</button>
       <button data-view="models"><i class="ph ph-cube"></i>模型库 <span id="nav-count" class="nav-suffix">0</span></button>
       <button data-view="market"><i class="ph ph-compass"></i>Hugging Face</button>
@@ -64,7 +66,7 @@
           <div class="hero-content">
             <div id="hero-status" class="pill"><span class="dot"></span>服务停止</div>
             <h2>本地推理服务</h2>
-            <p id="hero-description">安装 Basalt 引擎并添加模型，即可在本机启动。</p>
+            <button class="button secondary" id="diagnose-start" hidden></button><p id="hero-description">安装 Basalt 引擎并添加模型，即可在本机启动。</p>
             <div class="actions">
               <button class="button primary" id="hero-action" disabled><i class="ph ph-play"></i> 一键启动</button>
               <button class="button ghost hero-secondary" id="hero-restart" type="button" data-cmd="service:restart" hidden><i class="ph ph-arrow-clockwise"></i> 重启服务</button>
@@ -270,13 +272,44 @@
         </div>
       </section>
 
+      <section id="view-tuning" class="view" hidden>
+        <div class="page-head">
+          <div><h1>AI 调参助手</h1><p id="tune-engine"></p></div>
+          <div class="actions"><button class="button secondary" id="tune-undo" hidden>回滚上次调参</button>
+            <button class="button ghost" data-view="profile">启动配置</button></div>
+        </div>
+        <div class="tune-grid">
+          <div class="panel tune-card">
+            <h2>优化目标</h2>
+            <label>写入模型设置<select id="tune-model"></select></label>
+            <p id="tune-hardware"></p>
+            <div class="actions" id="tune-presets">
+              <button class="button ghost" data-goal="在显存允许范围内增加上下文长度，保留合理余量，尽量不要降低 KV 精度。">更长上下文</button>
+              <button class="button ghost" data-goal="优先提高单用户对话生成速度，控制显存占用，保留当前上下文。">单路速度</button>
+              <button class="button ghost" data-goal="降低显存占用，在保证基本对话体验的前提下调整 KV 精度或上下文长度。">节省显存</button>
+              <button class="button ghost" data-goal="提高同时处理请求的能力，保留足够的单会话上下文和显存余量。">多路并发</button>
+            </div>
+            <textarea id="tune-goal" rows="5" maxlength="2000" aria-label="调参需求" placeholder="描述使用场景和限制，例如希望支持 64K 上下文，优先保留推理质量。"></textarea>
+            <div class="actions"><button id="tune-generate" class="button primary"><i class="ph ph-sparkle"></i> <span id="tune-generate-label">生成并验证</span></button>
+              <button id="tune-cancel" class="button secondary" hidden>停止</button>
+              <button id="tune-reset" class="button ghost" hidden>清空重置</button></div>
+            <p id="tune-status" role="status"></p>
+            <p class="tune-foot">仅修改目标模型的性能参数。不会执行文件或命令工具。应用前会保存快照，重启会中断当前请求。</p>
+          </div>
+          <div class="panel tune-card">
+            <div class="tune-head"><h2>方案预览</h2><span id="tune-badge"></span></div>
+            <div id="tune-review"></div>
+            <button class="button primary" id="tune-apply" hidden>应用并重启</button>
+          </div>
+        </div>
+      </section>
       <section id="view-profile" class="view" hidden>
         <div class="page-head">
           <div><h1>启动配置</h1><p>更改将在下次启动 Basalt 时应用。</p></div>
-          <div class="actions"><button class="button secondary" id="profile-scan"><i class="ph ph-arrows-clockwise"></i>重新扫描参数</button>
+          <div class="actions"><button class="button secondary" id="profile-tune-undo" hidden>回滚上次调参</button><button class="button secondary" id="profile-diff" hidden></button><button class="button secondary" id="profile-scan"><i class="ph ph-arrows-clockwise"></i>重新扫描参数</button>
           <button class="button secondary" data-cmd="settings:config-docs"><i class="ph ph-book-open"></i> 参数文档</button></div>
         </div>
-        <p id="profile-scan-summary"></p>
+        <button class="button primary" id="external-config" hidden>检测到引擎配置被修改 · 查看差异</button><p id="profile-scan-summary"></p>
         <div class="panel profile-bar">
           <label class="input-icon" for="profile-search"><i class="ph ph-magnifying-glass" aria-hidden="true"></i><input id="profile-search" type="search" placeholder="搜索参数名或释义" aria-label="搜索启动参数"></label>
           <label class="profile-filter"><input id="profile-filter" type="checkbox"> 仅显示已修改</label>

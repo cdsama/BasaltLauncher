@@ -19,15 +19,33 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const extra = [...(scan?.items || [])];
     if (scan && !scan.missing.length) {
       for (const key of draft?.profile.discovered || []) {
-        if (!extra.some(f=>f.key===key)) extra.push({key,discovered:true,unresolved:true,scope:'entry',
+        if (!builtIn.some(g=>g[3].some(f=>f.key===key)) && !extra.some(f=>f.key===key)) extra.push({key,discovered:true,unresolved:true,scope:'entry',
           type:'text',where:['不兼容'],description:'当前引擎不再列出此参数，保留设置但启动时跳过。',range:'未说明',defaultValue:'未说明'});
       }
     }
     const modern = snapshot?.settings.engineModern;
     const modernOnly = new Set(['web-host','web-port','max-loaded-models','max-queue','queue-timeout','dmtp-weights']);
-    const visible = field => modern || !snapshot?.settings.activeTag || !modernOnly.has(field.key) ||
-      [draft?.profile.server,draft?.profile.engine,...Object.values(draft?.profile.models || {})].some(block=>block?.[field.key]!=null);
+    const features = snapshot?.settings.features || {};
+    const unavailable = new Set(Object.entries(snapshot?.settings.since || {}).flatMap(([v,keys])=>features[v]?[]:keys));
+    if (snapshot?.hardware.platform.startsWith('win')) unavailable.add('listen-fd');
+    const saved = key => [draft?.profile.server,draft?.profile.engine,...Object.values(draft?.profile.models || {})].some(b=>b?.[key]!=null);
+    const visible = field => saved(field.key) || (!unavailable.has(field.key) &&
+      (modern || !snapshot?.settings.activeTag || !modernOnly.has(field.key)));
     groups = builtIn.map(([id, title, kind, fields]) => [id, title, kind, fields.filter(visible).map(field => {
+      if (unavailable.has(field.key)) return {...field,where:['不兼容']};
+      if (features['0.9.0'] && field.key==='peer-reserve-mib') return {...field,type:'text',range:'非负整数，或每张副卡一个值，如 600,800',description:'按 gpu 顺序为每张副卡预留显存（MiB）。单值应用到所有副卡。'};
+      if (features['0.9.0'] && field.key==='draft-vocab') return {...field,description:'Inkling 2 Mini 和 Qwen4 草稿词表路径。none 使用完整词表。'};
+      if (features['0.9.0'] && field.key==='drafter') return {...field,defaultValue:'有匹配权重的单卡或 peer 优先 dmtp，否则 dflash2',description:'Qwen4 支持混合草稿、块草稿或 MTP。层切分默认 DFlash 2，可选 mtp。'};
+      if (features['0.11.0']) {
+        const overrides = {
+          'gpu-mode':{description:'peer 共享专家，split 按层切分，pool 分配请求。tensor 仅支持双卡 Qwen4-35B-A3B 和 Mistral 5 Nano。'},
+          'prompt-cache-every':{defaultValue:'0（关闭）',description:'Qwen4-exp 长提示词以该 Token 间隔设置检查点，可能改变舍入结果。'},
+          'max-running':{defaultValue:'1'},
+          'ram-reserve-mib':{description:'从物理内存预留系统空间。Windows 分开检查可用 RAM 和提交额度，容器内预留最多 2 GiB。'},
+          spec:{defaultValue:'Mistral 5 Nano 4，Muse 配 DFlash 2 为 16，DeepSeek / Hy4 默认后缀草稿 8，Inkling 16',range:'非负整数，Qwen4 单卡单槽支持 32；按模型和草稿器确定'}
+        };
+        if (overrides[field.key]) return {...field,...overrides[field.key]};
+      }
       if (modern && field.key === 'kv-pool') return { ...field, type:'text', options:['true','full','32k','1M'], defaultValue:'true',
         range:'true / full / N / Nk / NM',description:'true 动态分配，full 为每个槽保留全部上下文，也可指定池的最低 Token 容量。' };
       if (modern && field.key === 'kv') return { ...field, options:field.options.filter(x=>x!=='q4_0'),
@@ -42,6 +60,9 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       [snapshot.settings.activeTag, '引擎标志 ' + scan.engineCount, '服务选项 ' + scan.serverCount,
        '新发现参数 ' + scan.items.length, scan.ignored.length + ' 个诊断、内部或独立命令选项未加入配置',
        scan.missing.length ? '扫描不完整：' + scan.missing.join('、') : ''].filter(Boolean).join(' · ');
+    const diff = byId('profile-diff');
+    diff.hidden = !scan?.comparison;
+    if (scan?.comparison) diff.textContent = '对比 '+scan.comparison.tag+' · '+scan.comparison.delta.length+' 项变化';
     summary.title = [...(scan?.errors || []), ...(scan?.ignored || [])].join('\n');
   }
   let active = 'binding';
@@ -111,6 +132,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   function update(state) {
     if (snapshot?.settings.activeTag !== state.settings.activeTag) destinations.clear();
     snapshot = state;
+    byId('external-config').hidden = !state.launchConfig.configChange;
     updateButtons();
     const stamp = JSON.stringify([savedState(), state.settings.models, state.settings.activeTag, state.launchConfig]);
     if (stamp === lastView) return;
@@ -483,6 +505,50 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       if (control.isConnected) control.focus();
       else filter.focus({ preventScroll: true });
     });
+    if (key==='gpu-mode' && snapshot.settings.features?.['0.11.0']) {
+      const model=snapshot.settings.models.find(m=>m.id===(scope.value || draft.selectedModel));
+      const known=snapshot.launchConfig.modelInfo?.find(m=>m.packs?.includes(model?.name));
+      const tensor=[...control.options].find(o=>o.value==='tensor');
+      if (tensor && (snapshot.hardware.gpus.length===1 || known && !/qwen4|mistral.?5/i.test(known.id))) {
+        tensor.textContent+=' · 当前模型或硬件不支持';
+        tensor.disabled=true;
+      }
+    }
+    if (key==='kv') {
+      const id=scope.value || draft.selectedModel;
+      const model=snapshot.settings.models.find(m=>m.id===id);
+      const alias=draft.profile.models[id]?.alias;
+      const live=snapshot.service.availableModels?.find(m=>m.id===alias || m.id===model?.name ||
+        snapshot.service.modelIds?.length===1 && snapshot.service.modelIds[0]===id);
+      if (live?.kv?.length) {
+        for (const option of control.options) if (option.value && !live.kv.includes(option.value))
+          option.textContent+=' · 当前模型不支持';
+        group.append(pill('模型默认 '+(live.defaultKv || '—')));
+      }
+    }
+    if (key==='kv-disk') {
+      const folder = button('选择目录','ghost');
+      folder.onclick = async()=>{const dir=await api['profile:directory']();if(dir){control.value=dir;write();}};
+      const apply = button('应用 INT8 单会话');
+      apply.onclick=()=>{
+        const block=blockFor(field,true);
+        Object.assign(block,{kv:'int8','kv-resident':Math.max(Number(block['kv-resident'])||0,20480),'max-running':1});
+        render();toast('已更新当前范围的三个参数，请检查后保存。');
+      };
+      group.append(folder,apply);
+    }
+    if (key==='gpu' && snapshot.hardware.gpus.length>1) {
+      snapshot.hardware.gpus.forEach((gpu,i)=>{
+        const pick=button('GPU '+i,'ghost');
+        pick.title=gpu.name || String(gpu);
+        pick.onclick=()=>{
+          const ids=control.value.split(',').map(s=>s.trim()).filter(s=>/^\d+$/.test(s));
+          control.value=(ids.includes(String(i))?ids.filter(id=>id!==String(i)):[...ids,String(i)]).join(',');
+          write();
+        };
+        group.append(pick);
+      });
+    }
     group.append(control.tagName === 'INPUT' && field.options?.length ? autocomplete(control, field) : control, clear);
   }
 
@@ -828,6 +894,35 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     if (action) row.append(action);
     result.append(row);
   }
+  byId('external-config').onclick = () => {
+    const change=snapshot.launchConfig.configChange;
+    if (!change) return;
+    show('引擎配置文件已更改');
+    result.append(el('p','','以下是相对上次生成文件的变化。选择后会备份文件和当前已保存的启动配置。导入将替换当前草稿及对应模型设置，重启后生效。'));
+    const buttons=el('div','actions');
+    for (const [label,mode] of [['导入外部配置','import'],['保留启动器配置','keep'],['暂不处理','']]) {
+      const btn=button(label);
+      btn.onclick=()=>{
+        if (!mode) return panel.close();
+        if (!confirm(label+'？请确认已核对文件中的路径及服务设置。')) return;
+        void perform(async()=>{
+          await api['profile:external'](change.revision,mode);
+          if (mode==='import') await refreshDraft();
+          panel.close();
+          toast('配置已备份，下一次启动生效。');
+        });
+      };
+      buttons.append(btn);
+    }
+    result.append(buttons,el('pre','',change.changes.join('\n')));
+  };
+  byId('profile-diff').onclick = () => {
+    const {tag,delta} = snapshot.launchConfig.discovery.comparison;
+    show(tag+' → '+snapshot.settings.activeTag);
+    const display = v => typeof v==='object'?JSON.stringify(v):v ?? '—';
+    for (const d of delta) line(d.key,d.kind+('before' in d?' · '+display(d.before)+' → '+display(d.after):''));
+    if (!delta.length) result.append('未发现参数差异。');
+  };
   byId('profile-history').onclick = () => void perform(async () => {
     const items = await api['profile:history']('list');
     show('配置快照');
@@ -863,6 +958,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     show(btn.textContent);
     const reclaim = el('input');
     reclaim.placeholder = '可回收显存（可选） · GPU:MiB，例如 0:2048';
+    let previous;
     const run = () => void perform(async () => {
       const wait = el('p','','正在检查…');
       result.replaceChildren(wait);
@@ -881,7 +977,18 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
         line(chosen?.name || data.model, [mem?.verdict,mem?.why,data.warning,data.error,data.reason,data.memory_reason].filter(Boolean).join(' · ') || '此模型暂无完整规划');
         if (data.skipped?.length) result.append(el('p','','以下参数未参与规划，结果仅供参考 · '+data.skipped.join(', ')));
         for (const card of mem?.cards || []) line('GPU '+card.device,'可用 '+gb(card.free)+' · 权重 '+gb(card.weights)+' · KV '+gb(card.kv?.bytes)+' · 预计占用 '+gb(card.used));
-        if (mem) line('RAM',gb(mem.host?.total)+' / '+gb(mem.host?.available));
+        if (previous && mem) {
+          const total = m=>(m.cards || []).reduce((sum,c)=>sum+(c.used || 0),0);
+          const delta = n=>Number.isFinite(n)?(n>0?'+':'')+(n/1073741824).toFixed(2)+' GiB':'—';
+          line('对比上次规划','显存 '+delta(total(mem)-total(previous))+' · RAM '+delta(mem.host?.total-previous.host?.total));
+        }
+        previous=mem;
+        if (mem) line('RAM','预计 '+gb(mem.host?.total)+' · 可用 '+gb(mem.host?.available)+' · 锁页 '+gb(mem.host?.pinned));
+        if (data.windows) {
+          const {AvailableBytes,CommitLimit,CommittedBytes}=data.windows;
+          line('Windows','可用物理内存 '+gb(AvailableBytes)+' · 剩余提交额度 '+gb(CommitLimit-CommittedBytes)+' / '+gb(CommitLimit));
+          if (mem?.host?.total>CommitLimit-CommittedBytes) line('内存提示','预计主机内存高于剩余提交额度，请检查系统分页文件或降低上下文和并发。');
+        }
         for (const [kv,limit] of Object.entries(mem?.largest_context || {})) {
           const apply = button('应用纯显存上限');
           apply.disabled = !(limit.fits>0);
@@ -926,5 +1033,5 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
 
   void api['profile:catalog']().then(result => { builtIn = result; mergeCatalog(); renderWhere(); render(); })
     .catch(error => { content.replaceChildren(el('p', 'error inset', cleanError(error))); });
-  return { update };
+  return { update, changed };
 }
