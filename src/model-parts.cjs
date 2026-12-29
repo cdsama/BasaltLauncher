@@ -29,9 +29,31 @@ async function header(path) {
     return {buffer,size,version:buffer.readUInt32LE(8),index:buffer[24],extra:buffer[25]};
   } finally { await f.close(); }
 }
+// Read the compatibility template, not an alias supplied by the client.
+async function qwen4Template(path,h){
+  if(!h || h.index) return;
+  const count=Math.min(511,h.buffer.readUInt32LE(12));
+  for(let i=0;i<count;i++){
+    const pos=64+128*i;
+    if(h.buffer.toString('ascii',pos,pos+64).split('\0')[0]!=='tokenizer/chat_template.jinja')continue;
+    const offset=Number(h.buffer.readBigUInt64LE(pos+64));
+    const size=Number(h.buffer.readBigUInt64LE(pos+72));
+    if(!size || size>262144 || offset+size>h.size)return;
+    const file=await open(path,'r');
+    try{
+      const data=Buffer.alloc(size);
+      await file.read(data,0,size,offset);
+      const text=data.toString();
+      if(/Qwen4 Jinja chat template|<think><\/think>/i.test(text))return true;
+      if(/<think>\\n\\n<\/think>/.test(text))return false;
+    }finally{await file.close();}
+  }
+}
 async function inspect(path) {
   const h = await header(path);
-  if (!h || h.version!==3) return {path,size:h?.size ?? (await stat(path)).size,version:h?.version,parts:[]};
+  const qwen4=await qwen4Template(path,h);
+  const protocol=qwen4==null?{}:{qwen4};
+  if (!h || h.version!==3) return {...protocol,path,size:h?.size ?? (await stat(path)).size,version:h?.version,parts:[]};
   if (h.index) {
     if (!suffix.test(path) || h.index>=99 || path===partName(path,1)) throw new Error('分片名称与编号不符');
     const first = await inspect(partName(path,1));
@@ -52,7 +74,7 @@ async function inspect(path) {
     parts.push(file);
     size += part.size;
   }
-  return {path,size,parts,version:3};
+  return {...protocol,path,size,parts,version:3};
 }
 async function space(directory,bytes) {
   const info = await statfs(directory);

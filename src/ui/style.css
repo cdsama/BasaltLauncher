@@ -1,3 +1,25 @@
+.row-text strong.adapter-title { display:flex; align-items:center; flex-wrap:wrap; gap:9px; }
+.adapter-editor .adapter-field { flex:1 1 210px; color:var(--muted); font-size:12px; font-weight:600; }
+.adapter-editor .adapter-field :is(input,select,textarea) { width:100%; min-width:0; color:var(--text); font-size:13px; font-weight:400; text-overflow:ellipsis; }
+dialog.adapter-editor .actions:has(.adapter-field) { align-items:end; margin:14px 0; gap:14px; }
+.adapter-editor .adapter-controls .adapter-field { flex-basis:128px; }
+.adapter-editor .adapter-controls .decode-only { display:flex; align-items:center; height:37px; gap:6px; }
+.adapter-editor .adapter-controls .decode-only input { flex:none; width:15px; min-width:0; margin:0; }
+.adapter-editor section:empty { display:none; }
+.adapter-editor .adapter-field textarea { min-height:70px; }
+.adapter-editor .actions:has(.adapter-field) button { min-height:37px; }
+dialog.extras { width:min(820px,94vw); max-height:88vh; overflow:auto; padding:22px; }
+.extras section,.extras label { display:grid; gap:9px; min-width:0; }
+.extras section { padding:16px 0; border-top:1px solid var(--line); margin-top:14px; }
+.extras .actions { flex-wrap:wrap; gap:10px; margin:8px 0; }
+.extras .actions input { flex:1; min-width:125px; }
+.extras .actions select { width:auto; max-width:100%; }
+.extras small { color:var(--muted); overflow-wrap:anywhere; }
+.extras textarea { min-height:80px; font-family:var(--mono); }
+.extras button { white-space:normal; overflow-wrap:anywhere; }
+.extras .feedback { position:sticky; bottom:0; background:var(--panel); color:var(--caution); }
+.extras table { width:100%; font-variant-numeric:tabular-nums; text-align:left; }
+.extras td { padding:8px 5px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 :root {
   color-scheme: dark;
   --background: #11151c;

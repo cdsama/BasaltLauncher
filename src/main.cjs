@@ -144,6 +144,7 @@ const conversion = require('./source-library.cjs').library({
 function snapshot() {
   const latest = releaseList[0] ?? null;
   const { serviceKeyId, ...publicSettings } = settings;
+  publicSettings.models=settings.models.map(m=>({...m,name:require('./adapters.cjs').displayName(m.name)}));
   publicSettings.features = tools8.features(settings.activeTag);
   publicSettings.since = tools8.since;
   publicSettings.engineModern = tools8.modern(settings.activeTag);
@@ -533,7 +534,7 @@ function getModel(id) {
 async function storeModel(model) {
   const existing = settings.models.find(entry => entry.id === model.id || samePath(entry.path, model.path));
   if (existing) {
-    Object.assign(existing, { missing: false, size: model.size, path: model.path, parts:model.parts,version:model.version,partError:null });
+    Object.assign(existing, { missing: false, size: model.size, path: model.path, parts:model.parts,version:model.version,qwen4:model.qwen4,partError:null });
   } else {
     settings.models.push(model);
   }
@@ -551,6 +552,8 @@ async function activate(tag) {
   if (closing || restarting || service.phase === 'stopping') throw new Error('请等待当前服务操作完成。');
   if (!settings.installed.includes(tag) || removingEngines.has(tag)) throw new Error('该版本未安装或正在移除。');
   if (tag === settings.activeTag) return;
+  const notes=require('./adapters.cjs').warnings(settings,tools8.features(tag)['0.12.0']);
+  if(notes.length && !(await dialog.showMessageBox(window,{type:'warning',buttons:['取消','仍然切换'],cancelId:0,defaultId:0,message:'版本兼容性检查 · '+tag,detail:notes.join('\n')})).response) return;
   const previous = settings.activeTag;
   const current = runtime;
   switchingTag = tag;
@@ -859,7 +862,11 @@ async function refreshServiceMetrics() {
   if (!current || current.readingVram || !service.reachable || !['loading', 'running'].includes(service.phase)) return;
   current.readingVram = true;
   try {
-    const metrics = await engine.readServiceMetrics(current).catch(() => ({ vram: null, contextLimit: null }));
+    const metrics = await engine.readServiceMetrics(current).catch(e=>e.status===503 ? null : ({vram:null,contextLimit:null}));
+    if(!metrics){
+      if(current===runtime && service.phase==='loading') setService({detail:'服务准备中，等待性能指标就绪。'});
+      return;
+    }
     if (current.modern) metrics.prom = await tools8.prometheus(current).catch(()=>null);
     if (current === runtime && service.phase !== 'stopping' &&
         (JSON.stringify(metrics.prom)!==JSON.stringify(service.prom) || metrics.contextLimit !== service.contextLimit || JSON.stringify(metrics.vram) !== JSON.stringify(service.vram))) setService(metrics);
@@ -937,10 +944,15 @@ function prepareLaunch(tag = settings.activeTag, source = settings) {
   const scan = documentedByRelease.get(tag)?.scan;
   const config = tools8.adapt(launch.compileConfig(profile, models,scan), tag);
   const unsupported = new Set(launch.unavailableKeys(profile,scan));
+  if(tools8.features(tag)['0.12.0']) for(const k of require('./adapters.cjs').legacy) unsupported.add(k);
   const enabled = tools8.features(tag);
   for (const [v,keys] of Object.entries(tools8.since)) if (!enabled[v]) for (const k of keys) unsupported.add(k);
   const skipped = [...unsupported].filter(k=>
     [profile.engine,profile.server,...models.map(m=>profile.models[m.id])].some(block=>block && Object.hasOwn(block,k)));
+  if(!enabled['0.12.0']){
+    if(profile.adapters?.length || models.some(m=>profile.models[m.id]?.adapter)) skipped.push('adapter');
+    if([profile.engine,...models.map(m=>profile.models[m.id])].some(b=>['auto','host'].includes(b?.['kv-resident']))) skipped.push('kv-resident');
+  }
   const listening = launch.listenSettings(config);
   const web = config.server['web-port'] ? launch.listenSettings({server:{host:config.server['web-host'],port:config.server['web-port']}}) : null;
   if (web?.port === listening.port) throw new Error('web-port 不能与 port 相同。');
@@ -979,7 +991,8 @@ function startService(plan) {
   const reasoning = model ? documentedReasoning(model.name, model.source) : null;
   const current = {
     launchSnapshot:{tag,profile:settings.profile,selectedModel:settings.selectedModel},
-    modelRevision:0, models, entries:config.models,
+    fingerprint:createHash('sha256').update(JSON.stringify(config)).digest('hex').slice(0,10),
+    tag, modelRevision:0, models, entries:config.models,
     configuredAlias: config.models[0]?.alias, lazy: config.server.lazy, controller, reasoning,
     contextSize: Math.min(config.engine['max-context'] || 8192,
       ...config.models.map(item => item['max-context'] || Infinity)),
@@ -991,7 +1004,7 @@ function startService(plan) {
   send('desktop:log-reset');
   service = {
     phase: 'preparing', detail: '', url: current.url, webUrl:current.webUrl, instance:current.instance, modern:current.modern, tag, modelId: model?.id || '',
-    modelIds: current.modelIds, modelName: model?.name || '模拟服务',
+    modelIds: current.modelIds, modelName: require('./adapters.cjs').displayName(model?.name) || '模拟服务',
     load: null, reachable: false, loadedModel: '', reasoning
   };
   publish();
@@ -1008,6 +1021,7 @@ function startService(plan) {
         await save();
         throw new Error('模型文件不存在：' + item.name);
       }
+      current.bindings=await require('./adapters.cjs').bindings(config.models);
       for (const entry of config.models) {
         const dir = ({...config.engine,...entry})['kv-disk'];
         if (dir) {
@@ -1136,6 +1150,16 @@ function downloadModel(id, offline = false, sourceOnly = false) {
   });
 }
 
+const adapterFiles=new Map();
+async function adapterInfo(file){
+  if(!await engine.isFile(file)) throw Error('找不到适配器文件');
+  if(/\.gguf$/i.test(file)) return {file};
+  const config=join(dirname(file),'adapter_config.json');
+  if((await stat(config)).size>1048576) throw Error('适配器配置过大');
+  const meta=JSON.parse(await readFile(config,'utf8'));
+  return {file,base:String(meta.base_model_name_or_path||'')};
+}
+
 async function listModelFiles(repo) {
   const files = await catalog.getModelFiles(request, repo, getHfToken());
   let recovered = false;
@@ -1195,11 +1219,16 @@ async function applyLaunchConfig(path,config,sync) {
   const library = [...settings.models];
   const draft = launch.blankProfile();
   const ids = [];
+  const adapters=config.models.filter(e=>e?.base && !e.model);
+  if(adapters.length) draft.adapters=require('./adapters.cjs').normalize(adapters,dirname(path));
+  else if(sync && !tools8.features(settings.activeTag)['0.12.0'] && settings.profile.adapters) draft.adapters=settings.profile.adapters;
   for (const entry of config.models) {
+    if(adapters.includes(entry)) continue;
     if (typeof entry?.model !== 'string' || extname(entry.model).toLowerCase() !== '.basalt') {
       throw new Error('配置中的模型路径必须指向 .basalt 文件。');
     }
     const { model, ...options } = entry;
+    if(options.adapter) options.adapter=require('./adapters.cjs').normalize([{alias:'adapter',base:'model',adapter:options.adapter}],dirname(path))[0].adapter;
     const originalPath = resolve(dirname(path), model);
     const pack = await engine.isFile(originalPath) ? await packs.inspect(originalPath) : null;
     const modelPath = pack?.path || originalPath;
@@ -1248,6 +1277,8 @@ async function removeModel(id) {
     for (const part of pack.parts.length ? pack.parts : [model.path]) await shell.trashItem(part);
   }
   settings.models = settings.models.filter(model => model.id !== id);
+  const removedAlias=settings.profile.models[id]?.alias;
+  if(removedAlias && settings.profile.adapters) settings.profile.adapters=settings.profile.adapters.filter(a=>a.base!==removedAlias);
   delete settings.profile.models[id];
   settings.profile.extraModels = settings.profile.extraModels.filter(modelId => modelId !== id);
   if (settings.selectedModel === id) settings.selectedModel = '';
@@ -1313,8 +1344,19 @@ function updateTestModels(current,patch) {
     current.launchSnapshot = null;
   }
   const alias = patch.testAlias;
+  for(const item of patch.availableModels){
+    const binding=current.bindings?.find(b=>b.alias===item.id || (!b.alias && b.base===require('./adapters.cjs').displayName(item.id)));
+    if(binding)item.adapter=binding;
+  }
   const row = patch.availableModels.find(item=>item.id===alias);
-  const index = current.entries.findIndex(item=>item.alias===alias || basename(item.model)===alias);
+  const base=current.entries.find(item=>item.alias===alias)?.base || alias;
+  const index = current.entries.findIndex(item=>item.alias===base || (item.model && basename(item.model)===base));
+  const matched=current.models[index] || (current.models.length===1?current.models[0]:null);
+  patch.qwen4=tools8.features(current.tag)['0.12.0'] && (matched?.qwen4 ?? /qwen4/i.test(matched?.name||''));
+  // Read the running base entry even when the selected name is an adapter.
+  const activeEntry=current.entries[index<0 && current.models.length===1?0:index];
+  patch.terseDefault=patch.qwen4 && activeEntry?.terse===true;
+  current.qwen4=patch.qwen4;
   const model = current.models[index] || (current.models.length===1 ? current.models[0] : null) || {name:alias};
   if (patch.queue && JSON.stringify(service.queue)===JSON.stringify(patch.queue)) delete patch.queue;
   if (JSON.stringify(service.availableModels)===JSON.stringify(patch.availableModels)) delete patch.availableModels;
@@ -1336,7 +1378,7 @@ function updateTestModels(current,patch) {
 
 async function switchTestModel(id) {
   const current = runtime;
-  if (!current || !service.reachable || current.switchingTo || service.phase==='stopping' || activeTest || tuningTask || restarting)
+  if (!current || !service.reachable || current.switchingTo || benchTask || service.phase==='stopping' || activeTest || tuningTask || restarting)
     throw new Error('请等待当前服务操作完成。');
   const target = service.availableModels?.find(m=>m.id===id);
   if (!target || target.status==='failed') throw new Error(target?.error || '模型不可用。');
@@ -1359,7 +1401,7 @@ async function switchTestModel(id) {
 async function testModel(input, filePaths = [], regenerate = false) {
   await testSessions.settle();
   if (!runtime || !service.reachable || !['running', 'loading'].includes(service.phase)) throw new Error('请等待 Basalt 服务就绪。');
-  if (activeTest || tuningTask || restarting) throw new Error('已有测试、调参或重启操作正在运行。');
+  if (activeTest || benchTask || tuningTask || restarting) throw new Error('已有测试、调参或重启操作正在运行。');
   const session = testSessions.selected();
   if (!session || session.id !== input?.session) throw new Error('请重新选择测试会话。');
   const index = regenerate ? session.turns.findIndex(turn => turn.id === input.turn && !turn.userDeleted) : -1;
@@ -1368,6 +1410,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
   const original = regenerate ? session.turns[index] : input;
   const prompt = String(original.prompt ?? '').trim();
   let effort = String(original.effort ?? '');
+  const terse=runtime.qwen4 && ['on','off'].includes(original.terse)?original.terse:'';
   const customEffort = String(original.customEffort ?? '');
   const current = runtime;
   if (regenerate) {
@@ -1397,7 +1440,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
     const testRuntime = { ...current, inputs, contextSize: contextLimit ?? current.contextSize,
       apiHeaders: { ...current.apiHeaders, 'x-session-id': session.id } };
     const options = sessionHarnessSettings(settings.harness, session.options);
-    const result = await runHarness(testRuntime, { prompt, effort, customEffort, filePaths }, options, context, {
+    const result = await runHarness(testRuntime, { prompt, effort, terse, customEffort, filePaths }, options, context, {
       stream: engine.streamTest, run: engine.run, request, signal, approve: toolApproval, locale: settings.locale,
       record: event => send('desktop:test-timeline', event),
       notify: event => send('desktop:test-tool', event), getAllowlist: () => settings.harness.autoAllowlist, emit: delta => {
@@ -1409,7 +1452,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
     });
     const { toolCalls, ...turn } = result;
     const title = session.title || prompt.replace(/\s+/g, ' ').slice(0, 44) || basename(filePaths[0]);
-    const completed = { ...turn, id: regenerate ? original.id : randomUUID(), prompt, effort, customEffort, contextLimit,
+    const completed = { ...turn, id: regenerate ? original.id : randomUUID(), prompt, effort, terse, customEffort, contextLimit,
       filePaths, files: filePaths.map(path => basename(path)), model: testRuntime.alias };
     const next = { ...context, title };
     if (regenerate) {
@@ -1433,6 +1476,10 @@ async function saveLaunchProfile({ profile, selectedModel }) {
   const ids = settings.models.map(model => model.id);
   if (selectedModel && !ids.includes(selectedModel)) throw new Error('所选模型已从模型库移除。');
   const next = launch.normalizeProfile(profile, ids,documentedByRelease.get(settings.activeTag)?.scan);
+  if(next.adapters?.length && tools8.features(settings.activeTag)['0.12.0']){
+    const active=[...new Set([selectedModel,...next.extraModels].filter(Boolean))].map(getModel);
+    tools8.adapt(launch.compileConfig(next,active),settings.activeTag);
+  }
   next.extraModels = next.extraModels.filter(modelId => modelId !== selectedModel);
   Object.assign(settings, { profile: next, selectedModel: selectedModel || '' });
   await save();
@@ -1465,7 +1512,7 @@ function tuningRevision() {
 }
 
 function tuningAvailable() {
-  if (activeTest || activeDocTask || restarting || closing || runtime?.switchingTo || service.phase==='stopping')
+  if (activeTest || benchTask || activeDocTask || restarting || closing || runtime?.switchingTo || service.phase==='stopping')
     throw new Error('请等待模型请求或服务操作完成。');
 }
 
@@ -1497,10 +1544,10 @@ async function generateTune({id,goal,follow}) {
   };
   try {
     if (await checkExternal()) throw new Error('请先在启动配置中处理外部修改。');
-    const model=rt.models[index].name;
+    const model=require('./adapters.cjs').displayName(rt.models[index].name);
     const live=service.availableModels?.find(m=>m.id===rt.alias);
     const result=await tuning.generate({runtime:rt,profile,id,model,tag,goal:goal.trim(),hardware,
-      live:rt.modelIds.length===1 || rt.entries[index]?.alias===rt.alias?live:null,
+      qwen4:rt.models[index].qwen4,live:rt.modelIds.length===1 || rt.entries[index]?.alias===rt.alias?live:null,
       scan:documentedByRelease.get(tag)?.scan,inspect,stream:engine.streamTest,signal,previous,
       notify:step=>send('desktop:tuning-step',step)});
     if (stamp!==tuningRevision()) throw new Error('配置或模型已变化，请重新生成。');
@@ -1548,8 +1595,32 @@ async function commitTune(token,undo=false) {
   } finally { restarting=false;publish(); }
 }
 
+let benchTask;
+const benchPath=join(dataDir,'benchmarks.json');
+async function benchHistory(){
+  return JSON.parse(await readFile(benchPath,'utf8').catch(e=>{if(e.code==='ENOENT')return '[]';throw e;}));
+}
+async function benchmark(kind){
+  const current=runtime;
+  if(!current?.alias || service.phase!=='running'||benchTask||activeTest||tuningTask||current.switchingTo)throw Error('请等待服务空闲并加载模型');
+  const controller=benchTask=new AbortController();
+  try{
+    const rt={...current};
+    const signal=AbortSignal.any([current.controller.signal,controller.signal,AbortSignal.timeout(600000)]);
+    const image=kind==='vision'?(await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]})).filePaths[0]:null;
+    if(kind==='vision'&&!image)return;
+    const row=await require('./benchmark.cjs').run(rt,kind,image,signal);
+    signal.throwIfAborted();
+    await writeData(benchPath,JSON.stringify([row,...await benchHistory()].slice(0,100)));
+    return row;
+  }finally{controller.abort();benchTask=null;}
+}
+
 function bindHandlers() {
   const actions = {
+    'benchmark:run':benchmark,
+    'benchmark:history':benchHistory,
+    'benchmark:cancel':()=>benchTask?.abort(),
     snapshot: () => ({ ...snapshot(), logs }),
     'launcher-update:info': updater.info,
     'launcher-update:check': async () => {
@@ -1612,6 +1683,30 @@ function bindHandlers() {
     },
     'model:remove': removeModel,
     'model:folder': id => id ? shell.showItemInFolder(getModel(id).path) : openFolder(settings.modelDir),
+    'adapter:pick':async folder=>{
+      const path=(await dialog.showOpenDialog(window,folder?{properties:['openDirectory']}:
+        {properties:['openFile'],filters:[{name:'LoRA / Control Vector',extensions:['gguf','safetensors']}]})).filePaths[0];
+      if(!path) return;
+      return adapterInfo(folder?join(path,'adapter_model.safetensors'):path);
+    },
+    'adapter:search':term=>catalog.searchModels(request,String(term).slice(0,150),getHfToken(),true),
+    'adapter:files':async repo=>{
+      const groups=await catalog.getModelFiles(request,repo,getHfToken(),true);
+      return groups.map(files=>{
+        const id=createHash('sha256').update(files[0].url).digest('hex');
+        adapterFiles.set(id,files);
+        return {id,name:files[0].path,size:files.reduce((n,f)=>n+f.size,0)};
+      });
+    },
+    'adapter:download':async id=>{
+      const files=adapterFiles.get(id);
+      if(!files) throw Error('请重新选择适配器');
+      const dir=join(settings.modelDir,'adapters',id);
+      await mkdir(dir,{recursive:true});
+      for(const file of files) await download(requestAsset,file,join(dir,basename(file.path)),{
+        headers:catalog.hfHeaders(getHfToken()),signal:AbortSignal.timeout(3600000),progress:()=>{}});
+      return adapterInfo(join(dir,basename(files[0].path)));
+    },
     'market:search': term => catalog.searchModels(request, String(term ?? '').slice(0, 150), getHfToken()),
     'market:files': listModelFiles,
     'market:download': id => downloadModel(id),
@@ -1738,6 +1833,16 @@ function bindHandlers() {
       if (!restarting) return stopService();
     },
     'service:restart': restartService,
+    'service:recover': async id=>{
+      if(!service.availableModels?.some(m=>m.id===id)) throw Error('模型列表已变化');
+      await restartService();
+      const current=runtime;
+      for(let n=0;n<180 && current && runtime===current;n++){
+        await new Promise(done=>setTimeout(done,1000));
+        if(current===runtime && service.phase==='running' && service.reachable) return switchTestModel(id);
+      }
+      throw Error('恢复未完成，请检查服务日志');
+    },
     'service:page-bounds': bounds => serviceView?.place(servicePageUrl(), bounds, runtime?.apiHeaders, runtime?.url),
     'service:page-reload': () => { if (servicePageUrl()) serviceView?.reload(); },
     'service:open-browser': () => {

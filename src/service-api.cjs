@@ -165,6 +165,7 @@ function apiRequest(origin, route, input, modelId, auth) {
   let body;
   if (route.method === 'POST') {
     const content = jsonObject(input.body, '请求体', 8 * 1024 * 1024);
+    if(!content.model && modelId && /^\/(v1\/(chat\/completions|completions|messages|responses)|tokenize|detokenize|apply-template)/.test(route.path)) content.model=modelId;
     if (content.model === alias) {
       if (modelId) content.model = modelId;
       else delete content.model;

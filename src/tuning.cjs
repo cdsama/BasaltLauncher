@@ -4,7 +4,7 @@ const {normalizeProfile} = require('./launch-profile.cjs');
 const {fields} = require('./profile-options.cjs');
 
 // No commands, paths, server settings or model bindings are accepted from the model.
-const keys = ['max-context','kv','spec','max-running','kv-pool','prefill','vram-reserve-mib','kv-resident'];
+const keys = ['terse','max-context','kv','spec','max-running','kv-pool','prefill','vram-reserve-mib','kv-resident'];
 const limits = {'max-context':[512,4194304],spec:[0,64],'max-running':[1,64],
   'vram-reserve-mib':[128,65536],'kv-resident':[0,4194304]};
 const pick = block=>Object.fromEntries(keys.filter(k=>block?.[k]!=null).map(k=>[k,block[k]]));
@@ -54,21 +54,24 @@ function restore(profile,undo) {
   return next;
 }
 
-async function generate({runtime,profile,id,model,tag,hardware,live,goal,scan,inspect,stream,signal,notify,previous}) {
+async function generate({runtime,profile,id,model,qwen4,tag,hardware,live,goal,scan,inspect,stream,signal,notify,previous}) {
   notify('正在读取当前配置并规划显存');
   const baseline=await inspect(profile,'plan');
   signal.throwIfAborted();
   const before=summary(baseline);
   const current={...pick(profile.engine),...pick(profile.models[id])};
-  const allowed=keys.filter(k=>!scan?.unavailable?.includes(k));
-  const context={model,engine:tag,architecture:baseline.model,gpus:hardware.gpus,config:current,
+  const allowed=keys.filter(k=>!scan?.unavailable?.includes(k) &&
+    (k!=='terse'||((qwen4??/qwen4/i.test(model))&&require('./catalog.cjs').compareVersions(tag,'0.12.0')>=0)));
+  const context={model,engine:tag,adapterCount:profile.adapters?.filter(a=>a.base===profile.models[id]?.alias).length||0,
+    sharedSettings:'Adapters share base GPU, vision, context and concurrency. Only tune the base. Preserve vision. Avoid kv-disk with concurrency above one.',
+    architecture:baseline.model,gpus:hardware.gpus,config:current,
     runningContext:live?.contextLength,kv:live?.kv||baseline.kv?.supported,defaultKv:baseline.kv?.default,
     defaultSpec:baseline.spec,plan:before,contextLimits:baseline.memory?.largest_context,
     availableCommit:baseline.windows && baseline.windows.CommitLimit-baseline.windows.CommittedBytes,
     parameters:Object.fromEntries(allowed.map(k=>[k,fields[k].range]))};
   const system='You are a Basalt tuning assistant. Only output a single JSON object {"reason":"简短中文说明收益、依据和风险","changes":{"max-context":16384}}. '+
     'Use only keys in parameters. Propose minimal actual changes for the requested goal. No commands or file paths. '+
-    'Use integer tokens (1K=1024). Use only listed kv formats. Respect GPU plan limits. max-running is 1..64. kv-pool is true, "full" or a token count. Do not assume speed improvements are measured. Hardware and config data: '+JSON.stringify(context);
+    'terse is a boolean for concise Qwen4 replies, only change it if requested. Use integer tokens (1K=1024). Use only listed kv formats. Respect GPU plan limits. max-running is 1..64. kv-pool is true, "full" or a token count. Do not assume speed improvements are measured. Hardware and config data: '+JSON.stringify(context);
   const session={id:randomUUID(),turns:previous?[{prompt:previous.goal,output:JSON.stringify(previous.answer)}]:[]};
   let result;
   for(let attempt=0;attempt<2;attempt++) {

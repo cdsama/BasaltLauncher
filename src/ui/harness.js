@@ -16,7 +16,7 @@ function createHarnessEditor({ api, el, active, onDelete, onSession, onError, on
   const sessions = get('session');
   const permissionChoices = [...get('permission-menu').querySelectorAll('[data-permission]')];
   const toolOptions = [...document.querySelectorAll('[data-tool-option]')];
-  const menus = [get('attachment-menu'), get('tools-menu'), get('permission-menu'), get('effort-menu')];
+  const menus = [get('attachment-menu'), get('tools-menu'), get('permission-menu'), get('effort-menu'), get('terse-menu')];
   const history = get('history-turns');
   const live = get('live');
   const messageMenu = get('message-menu');
@@ -413,6 +413,15 @@ function createHarnessEditor({ api, el, active, onDelete, onSession, onError, on
     menu.open = false;
     menu.firstElementChild.focus();
   });
+  get('terse-choices').onclick=event=>{
+    const selected=event.target.closest('[data-terse]');
+    if(!selected)return;
+    get('terse').value=selected.dataset.terse;
+    get('terse-label').textContent=selected.textContent;
+    for(const btn of get('terse-choices').children)btn.setAttribute('aria-pressed',String(btn===selected));
+    get('terse-menu').open=false;
+    get('terse-menu').firstElementChild.focus();
+  };
   for (const menu of menus) {
     menu.firstElementChild.addEventListener('click', event => {
       if (menu.firstElementChild.getAttribute('aria-disabled') === 'true') event.preventDefault();

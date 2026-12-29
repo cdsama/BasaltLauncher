@@ -9,6 +9,7 @@ const catalog = require('./catalog.cjs');
 const modern = tag => !!tag && catalog.compareVersions(tag, 'v0.8.0') >= 0;
 const serverKeys = ['web-port','web-host','max-loaded-models','max-queue','queue-timeout'];
 const since = {
+  '0.12.0':['terse','late-edit-checkpoint','log-colors'],
   '0.9.0':['pool-spread','conversation-idle-seconds','no-prompt-split'],
   '0.11.0':['vision-cache-mib','kv-disk','conversation-cache-park-mode','conversation-cache-page-lock','reasoning-wrap-up','listen-fd','diag-tensor-link']
 };
@@ -17,6 +18,21 @@ function features(tag) {
 }
 function adapt(config, tag) {
   const enabled = features(tag);
+  if(!enabled['0.12.0']){
+    config.models=config.models.filter(m=>!m.base);
+    for(const b of [config.engine,...config.models]){
+      delete b.adapter;
+      if(['auto','host'].includes(b['kv-resident'])) delete b['kv-resident'];
+    }
+  }
+  else {
+    for(const block of [config.engine,...config.models]) for(const k of require('./adapters.cjs').legacy) delete block[k];
+    const bases=config.models.filter(m=>m.model);
+    for(const a of config.models.filter(m=>m.base)){
+      if(bases.filter(m=>m.alias===a.base).length!==1 || bases.some(m=>m.alias===a.alias))
+        throw Error('请检查适配器 '+a.alias+' 的基础模型是否启用且别名唯一 · '+a.base);
+    }
+  }
   for (const [version,keys] of Object.entries(since)) if (!enabled[version])
     for (const block of [config.server,config.engine,...config.models]) for (const key of keys) delete block[key];
   if (config.server['listen-fd']!=null) throw new Error('桌面启动无法传递监听文件描述符，请清除 listen-fd。');
@@ -70,6 +86,11 @@ async function signedAsset(request,tag) {
   if (!responses.every(r=>r.ok)) throw new Error('无法获取官方签名清单，请检查网络和代理。');
   return verifyManifest(Buffer.from(await responses[0].arrayBuffer()),await responses[1].text(),tag);
 }
+function visionFlag(value){
+  if(value==='off'||value===false)return null;
+  return value==='dynamic'||value===true?'--vision':'--vision-external';
+}
+
 async function inspect({root,config,custom,base,folder,dir,action,index=0,reclaim='',log,signal}) {
   const exe = await engine.executableIn(root);
   if (!exe || !await engine.usesUv(root)) throw new Error('此功能需要 Basalt 0.8.0 或更高版本。');
@@ -86,6 +107,17 @@ async function inspect({root,config,custom,base,folder,dir,action,index=0,reclai
     const skipped = [];
     for (const [key,v] of Object.entries({...config.engine,...entry})) {
       if (['model','alias'].includes(key)) continue;
+      // The server translates vision modes to bare engine flags. Terse only edits prompts.
+      if(key==='terse') continue;
+      if(key==='vision'){
+        const flag=visionFlag(v);
+        if(flag){
+          if(flags.has(flag)) args.push(flag);
+          else skipped.push(key);
+        }
+        continue;
+      }
+      if(key==='adapter'){skipped.push(key);continue;}
       const flag = '--'+key;
       if (!flags.has(flag) || /^(diag-|dump-|gpu-plan|plan-reclaim-mib|serve|help|version|list-flags)/.test(key)) { skipped.push(key); continue; }
       if (key==='kv-pool') args.push(flag,v===true?'on':String(v));
@@ -127,4 +159,4 @@ async function prometheus(runtime) {
   }
   return totals;
 }
-module.exports = { since, features, prometheus, modern, adapt, origin, inspect, signedAsset, verifyManifest, serverKeys };
+module.exports = { visionFlag, since, features, prometheus, modern, adapt, origin, inspect, signedAsset, verifyManifest, serverKeys };

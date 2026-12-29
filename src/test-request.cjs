@@ -97,7 +97,7 @@ async function buildTestBody(runtime, input, signal) {
     if (mediaBytes > 1024 * MiB) throw new Error('一次请求的图片与视频合计最多 1 GiB。');
   }
   const payload = {
-    model: runtime.alias, messages: [...history, { role: 'user', content }],
+    model: runtime.alias, ...(['on','off'].includes(input.terse)?{chat_template_kwargs:{terse:input.terse==='on'}}:{}), messages: [...history, { role: 'user', content }],
     stream: true, stream_options: { include_usage: true }, ...reasoning, ...(tools ? { tools } : {})
   };
 

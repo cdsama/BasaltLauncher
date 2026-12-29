@@ -5,7 +5,7 @@ const { createHash } = require('node:crypto');
 const engine = require('./engine.cjs');
 
 const keyPattern = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-const skip = new Set(('diag-tensor-link help version list-flags serve pack gpu-plan plan-reclaim-mib tokens tokens-file max-new greedy stop-eos eos-ids '+
+const skip = new Set(('adapter base diag-tensor-link help version list-flags serve pack gpu-plan plan-reclaim-mib tokens tokens-file max-new greedy stop-eos eos-ids '+
   'gpu-only-full gpu-stages graph-only stats stage-timing no-capture no-pool image image-at image-pad-id prefill-until '+
   'spec-corrupt spec-oracle vision-external constructor prototype').split(' '));
 const newKeys = new Set(('dmtp-weights web-host web-port max-loaded-models max-queue queue-timeout health-loading thinking-temperature thinking-max-codeblocks media-cache vision-exe script-filter '+

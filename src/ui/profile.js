@@ -27,12 +27,14 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     const modernOnly = new Set(['web-host','web-port','max-loaded-models','max-queue','queue-timeout','dmtp-weights']);
     const features = snapshot?.settings.features || {};
     const unavailable = new Set(Object.entries(snapshot?.settings.since || {}).flatMap(([v,keys])=>features[v]?[]:keys));
+    if(features['0.12.0']) for(const k of ['control-vector','control-vector-scaled','control-vector-layer-range','cvec-mode','cvec-dir']) unavailable.add(k);
     if (snapshot?.hardware.platform.startsWith('win')) unavailable.add('listen-fd');
     const saved = key => [draft?.profile.server,draft?.profile.engine,...Object.values(draft?.profile.models || {})].some(b=>b?.[key]!=null);
     const visible = field => saved(field.key) || (!unavailable.has(field.key) &&
       (modern || !snapshot?.settings.activeTag || !modernOnly.has(field.key)));
     groups = builtIn.map(([id, title, kind, fields]) => [id, title, kind, fields.filter(visible).map(field => {
       if (unavailable.has(field.key)) return {...field,where:['不兼容']};
+      if(features['0.12.0'] && field.key==='kv-resident')return {...field,type:'text',options:['0','host','auto'],range:'0 / 正整数 / host / auto',description:'Qwen4、Flash-Next 和 Qwen3.8-27B 使用数字。Mistral 5 Nano 与 Muse Glimmer 1.5 支持 host（锁页内存），仅 Muse 支持 auto（按余量分配）。'};
       if (features['0.9.0'] && field.key==='peer-reserve-mib') return {...field,type:'text',range:'非负整数，或每张副卡一个值，如 600,800',description:'按 gpu 顺序为每张副卡预留显存（MiB）。单值应用到所有副卡。'};
       if (features['0.9.0'] && field.key==='draft-vocab') return {...field,description:'Inkling 2 Mini 和 Qwen4 草稿词表路径。none 使用完整词表。'};
       if (features['0.9.0'] && field.key==='drafter') return {...field,defaultValue:'有匹配权重的单卡或 peer 优先 dmtp，否则 dflash2',description:'Qwen4 支持混合草稿、块草稿或 MTP。层切分默认 DFlash 2，可选 mtp。'};
@@ -132,6 +134,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   function update(state) {
     if (snapshot?.settings.activeTag !== state.settings.activeTag) destinations.clear();
     snapshot = state;
+    byId('library-adapters').hidden=byId('profile-adapters').hidden=!state.settings.features?.['0.12.0'];
     byId('external-config').hidden = !state.launchConfig.configChange;
     updateButtons();
     const stamp = JSON.stringify([savedState(), state.settings.models, state.settings.activeTag, state.launchConfig]);
@@ -179,6 +182,12 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   }
 
   function visibleInScope(field) {
+    if(field.key==='terse'){
+      if(!snapshot?.settings.features?.['0.12.0'])return false;
+      const model=snapshot.settings.models.find(m=>m.id===scope.value);
+      if(!model)return draft.profile.engine.terse!=null;
+      if(!(model.qwen4??/qwen4/i.test(model.name)))return false;
+    }
     if (scope.value) return field.type !== 'model' && (field.scope === 'model' || overridableScopes.has(field.scope));
     return field.type === 'model' || field.scope !== 'model';
   }
@@ -687,7 +696,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
           throw new Error('JSON 须包含 server、engine、models、cli 四个对象及 extraModels 数组。');
         }
         draft.profile = { schema: 2, server: proposed.server, engine: proposed.engine, models: proposed.models,
-          cli: proposed.cli, extraModels: proposed.extraModels };
+          cli: proposed.cli, extraModels: proposed.extraModels, adapters: proposed.adapters, discovered: proposed.discovered };
         updateButtons();
         updateMarks();
         toast('已应用到草稿');
@@ -854,6 +863,12 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
       updateButtons();
     }
   }
+
+  byId('library-adapters').onclick=byId('profile-adapters').onclick=()=>openAdapters(draft,snapshot.settings.models,async next=>{
+    await api['profile:save'](next);
+    await refreshDraft();
+    toast('已保存启动配置，重启服务后生效');
+  });
 
   async function persistDraft() {
     await api['profile:save'](draft);

@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const actions = [
-  'snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder', 'release:current-folder',
+  'service:recover','adapter:pick','adapter:search','adapter:files','adapter:download','benchmark:run','benchmark:history','benchmark:cancel','snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder', 'release:current-folder',
   'release:link', 'release:choose', 'release:import',
   'model:source', 'model:convert', 'model:resplit', 'model:discard', 'model:converter-download', 'model:converter-status', 'model:converter-files', 'model:import', 'model:select', 'model:remove', 'model:folder',
   'market:search', 'market:files', 'market:download', 'market:source-only', 'market:token', 'transfer:pause', 'transfer:clear',

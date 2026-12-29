@@ -188,16 +188,17 @@ function hfHeaders(token) {
   return token ? { Authorization: 'Bearer ' + token } : {};
 }
 
-async function searchModels(request, query, token) {
+async function searchModels(request, query, token, adapters=false) {
   const term = query.trim();
   if (validRepo(term)) {
     const { value } = await json(request, HF + '/api/models/' + term, hfHeaders(token));
     return [{ id: term, downloads: value.downloads, gated: value.gated }];
   }
   // Repository search is by name. The file picker verifies the actual pack format.
-  const terms = term && !/basalt/i.test(term) ? [term + ' basalt', term] : [term || 'basalt'];
+  const terms = adapters ? [term||'lora'] : term && !/basalt/i.test(term) ? [term + ' basalt', term] : [term || 'basalt'];
   const lists = await Promise.all(terms.map(async search => {
     const params = new URLSearchParams({ search, limit: '40', sort: 'downloads', direction: '-1' });
+    if(adapters) params.set('filter','peft');
     const { value } = await json(request, HF + '/api/models?' + params, hfHeaders(token));
     return value;
   }));
@@ -209,7 +210,7 @@ async function searchModels(request, query, token) {
   return [...items.values()].slice(0, 40);
 }
 
-async function getModelFiles(request, repo, token) {
+async function getModelFiles(request, repo, token, adapters=false) {
   if (!validRepo(repo)) throw new Error('请输入作者/模型仓库名。');
   const headers = hfHeaders(token);
   const { value: info } = await json(request, HF + '/api/models/' + repo, headers);
@@ -233,6 +234,12 @@ async function getModelFiles(request, repo, token) {
     const nextUrl = next ? new URL(next, url) : null;
     url = nextUrl?.origin === HF && nextUrl.pathname.startsWith('/api/models/') ? nextUrl.href : null;
   }
+  if(adapters) return files.flatMap(file=>{
+    if(/\.gguf$/i.test(file.path)) return [[file]];
+    if(!/(^|\/)adapter_model\.safetensors$/i.test(file.path)) return [];
+    const config=files.find(f=>f.path===file.path.replace(/adapter_model\.safetensors$/i,'adapter_config.json'));
+    return config?[[file,config]]:[];
+  });
   return [...require('./model-parts.cjs').group(files.filter(f => validPack(f.path))).sort((a,b) => a.path.localeCompare(b.path)), ...require('./conversion.cjs').plans(files)];
 }
 

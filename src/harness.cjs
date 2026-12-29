@@ -24,12 +24,12 @@ function sessionHarnessSettings(defaults, overrides = {}) {
 }
 
 function withoutReply(turn) {
-  const { id, prompt, files, filePaths, effort, customEffort } = turn;
-  return { id, prompt, files, filePaths, effort, customEffort, assistantDeleted: true };
+  const { id, prompt, files, filePaths, effort, customEffort, terse } = turn;
+  return { id, prompt, files, filePaths, effort, customEffort, ...(terse?{terse}:{}), assistantDeleted: true };
 }
 
 function withoutUser(turn) {
-  const { prompt, files, filePaths, effort, customEffort, timeline, traceFile, ...reply } = turn;
+  const { prompt, files, filePaths, effort, customEffort, terse, timeline, traceFile, ...reply } = turn;
   return { ...reply, userDeleted: true };
 }
 

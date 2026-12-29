@@ -39,7 +39,7 @@ function run(program, args, { cwd, log, signal, timeout, env, includeStderr = fa
       else if (expired) reject(new Error(program + ' 执行超时。'));
       else if (accepted.includes(code)) resolve(includeStderr ? stdout + '\n' + stderr : stdout);
       else reject(new Error((code===78 ? '引擎拒绝配置（78）。请在启动配置中运行检查配置和显存规划。\n' : '') +
-        ((stderr || stdout).trim().slice(-1800) || program + ' 退出，状态 ' + (code ?? endingSignal))));
+        (program+' 退出，状态 '+(code??endingSignal)+' · '+(stderr||stdout).trim().split(/\r?\nbasalt serve --config/)[0].slice(-1800))));
     });
   });
 }

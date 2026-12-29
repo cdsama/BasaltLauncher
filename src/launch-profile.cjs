@@ -45,6 +45,7 @@ function normalizeHost(value) {
 }
 
 function normalizeValue(key, raw, option = fields[key]) {
+  if (key==='kv-resident' && ['auto','host'].includes(raw)) return raw;
   if (!option) return raw;
   const fail = () => { throw new Error(key + ' 的取值无效。可用值或范围：' + option.range); };
   if (key === 'peer-reserve-mib') {
@@ -124,6 +125,7 @@ function normalizeProfile(input, modelIds, scan) {
   for (const [id, options] of Object.entries(record(input.models))) {
     if (ids.has(id)) profile.models[id] = normalizeBlock(options, 'model',discovered);
   }
+  if(input.adapters?.length) profile.adapters=require("./adapters.cjs").normalize(input.adapters);
   const previous = Array.isArray(input.discovered) ? input.discovered : [];
   const keys = new Set([profile.engine,profile.server,...Object.values(profile.models)].flatMap(Object.keys));
   const tracked = [...keys].filter(k=>!fields[k] && (discovered.has(k) || previous.includes(k)));
@@ -143,10 +145,19 @@ function unavailableKeys(profile, scan) {
 function compileConfig(profile, models, scan) {
   const unavailable = unavailableKeys(profile,scan);
   const filter = block => Object.fromEntries(Object.entries(block || {}).filter(([key])=>!unavailable.has(key)));
+  const engine=filter(profile.engine);
+  const globalTerse=engine.terse;
+  delete engine.terse;
   return {
     version: 2,
-    models: models.map(model => ({ ...filter(profile.models[model.id]), model: resolve(model.path) })),
-    engine: filter(profile.engine),
+    models: models.map(model => {
+      const entry={ ...filter(profile.models[model.id]), model: resolve(model.path) };
+      if(model.qwen4 ?? /qwen4/i.test(model.name || require('node:path').basename(model.path))){
+        if(entry.terse==null && globalTerse!=null)entry.terse=globalTerse;
+      }else delete entry.terse;
+      return entry;
+    }).concat(require("./adapters.cjs").normalize(profile.adapters || [])),
+    engine,
     server: filter(profile.server)
   };
 }

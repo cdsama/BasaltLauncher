@@ -284,7 +284,15 @@ function renderModelsPanel(service) {
       btn.onclick=()=>modelControl(path,m.id);
       actions.push(btn);
     }
-    return row({name:m.id,description:[m.asleep?'休眠':m.status,m.kv?.length && 'KV '+m.kv.join(' / '),m.inputs?.join(' / '),m.gpus?.length?'GPU '+m.gpus.join(', '):''].filter(Boolean).join(' · '),glyph:'cpu',children:actions});
+    const binding=m.adapter;
+    const status={loaded:'已加载',unloaded:'未加载',loading:'加载中',failed:'加载失败',starting:'准备中'}[m.status]||m.status;
+    const item=row({name:m.id,description:[binding && '基础模型 '+binding.base,m.asleep?'休眠':status,m.kv?.length && 'KV '+m.kv.join(' / '),m.inputs?.join(' / '),m.gpus?.length?'GPU '+m.gpus.join(', '):''].filter(Boolean).join(' · '),glyph:binding?'stack':'cpu',children:actions});
+    if(binding){
+      const title=item.querySelector('.row-text strong');
+      title.classList.add('adapter-title');
+      title.append(pill(binding.kind+(binding.count>1?' × '+binding.count:''),'green'));
+    }
+    return item;
   }));
 }
 function renderDashboard() {
@@ -837,7 +845,11 @@ $('test-target').onchange = async event => {
   try {
     const alias = target.value;
     const id = selectedSession;
-    await api['test:select-model'](alias);
+    try { await api['test:select-model'](alias); }
+    catch(error){
+      if(!state.settings.features?.['0.12.0'] || !confirm(cleanError(error)+'\n模型切换失败。重启服务并重新加载 '+alias+'？将中断现有请求。')) throw error;
+      await api['service:recover'](alias);
+    }
     if (id && id===selectedSession) await api['test:session']('model',{id,alias});
     testStats = {};
   } catch (error) { toast(cleanError(error),true); }
@@ -867,6 +879,13 @@ function renderTest() {
   $('test-resume').disabled = !canSendNext();
   $('test-cancel').hidden = !testRunning || activeSession !== selectedSession;
   const choices = ready ? service.availableModels || [] : [];
+  const defaultStyle=service.terseDefault?'默认（简洁）':'默认（正常）';
+  const defaultOption=$('test-terse-choices').firstElementChild;
+  if(defaultOption.textContent!==defaultStyle)defaultOption.textContent=defaultStyle;
+  if(!$('test-terse').value && $('test-terse-label').textContent!==defaultStyle)$('test-terse-label').textContent=defaultStyle;
+  $('test-terse-menu').hidden=!state.service.qwen4;
+  if(!state.service.qwen4)$('test-terse-menu').open=false;
+  $('test-terse').disabled=!state.service.qwen4;
   const target = $('test-target');
   const key = JSON.stringify([choices,service.switchingTo,ready]);
   if (target.dataset.list !== key) {
@@ -874,8 +893,8 @@ function renderTest() {
     const labels = {loaded:'已加载',loading:'加载中',starting:'准备中',unloaded:'未加载',failed:'不可用'};
     target.replaceChildren(...choices.map(item=>{
       const status = service.switchingTo===item.id ? '切换中' : labels[item.status];
-      const option = new Option(item.id + (status ? ' · '+status : ''),item.id);
-      option.disabled = item.status==='failed';
+      const option = new Option(item.id + (item.adapter?' · '+item.adapter.kind+' / '+item.adapter.base:'') + (status ? ' · '+status : ''),item.id);
+      option.disabled = item.status==='failed' && !state.settings.features?.['0.12.0'];
       option.title = item.error || item.id;
       return option;
     }));
@@ -998,7 +1017,7 @@ function renderView() {
   const renderers = { dashboard: renderDashboard, service: () => { $('service-address').textContent = state.service.webUrl || state.service.url; },
     api: () => apiEditor.update(state.service, servicePageAvailable()),
     docs: () => documentEditor.update(state),
-    models: renderModels, market: renderMarket,
+    models: () => { profileEditor.update(state); renderModels(); }, market: renderMarket,
     releases: renderReleases, test: renderTest, settings: renderSettings, transfers: renderTransfers,
     profile: () => profileEditor.update(state) };
   renderers[view]?.();
