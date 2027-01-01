@@ -98,6 +98,33 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
 
   function updateButtons() {
     const dirty = changed();
+    const warnings=[],p=draft?.profile,box=byId('profile-validation');
+    if(p){
+      const s=p.server;
+      if(s['web-host']&&!s['web-port'])warnings.push('web-host 需要指定 web-port');
+      if(s['web-port']&&Number(s['web-port'])===Number(s.port??8080))warnings.push('网页端口和服务端口重复');
+      if(p.cli['api-key-file']&&snapshot.launchConfig.hasApiKey)warnings.push('api-key 和 api-key-file 互斥');
+      if([s.host,s['web-host']].some(h=>h&&!/^(localhost|127(?:\.\d+){3}|::1)$/i.test(h))&&!p.cli['api-key-file']&&!snapshot.launchConfig.hasApiKey)warnings.push('对外监听需要访问密钥');
+      if(s['model-cache-mib']>0&&!p.extraModels.length)warnings.push('模型缓存需要多个模型');
+      const aliases=[draft.selectedModel,...p.extraModels].map(id=>p.models[id]?.alias);
+      for(const item of p.adapters||[])if(!aliases.includes(item.base))warnings.push('适配器 '+item.alias+' 缺少基础模型 '+item.base);
+    }
+    for(const id of [draft?.selectedModel,...(p?.extraModels||[])].filter(Boolean)){
+      const m={...p.server,...p.engine,...p.models[id]},model=snapshot.settings.models.find(v=>v.id===id);
+      if(!model||model.missing)warnings.push('缺少模型 '+(model?.name||id));
+      const hint=text=>warnings.push((model?.name||id)+' · '+text);
+      if(m['kv-disk']){
+        if(m.kv&&m.kv!=='int8')hint('kv-disk 需要 INT8 KV');
+        if(Number(m['kv-resident'])<20480)hint('kv-disk 需要 kv-resident ≥ 20480');
+      }
+      if(m['kv-pool']===false&&Number(m['max-running'])<2)hint('关闭 kv-pool 需要至少 2 个并发槽');
+      if(m.drafter==='dflash2'&&m['gpu-mode']==='split')hint('层切分不支持 dflash2');
+      if(m.drafter==='dmtp'&&!m['dmtp-weights'])hint('请核对 dmtp 草稿权重');
+      if(m['kv-disk']&&Number(m['max-running'])>1)warnings.push((model?.name||id)+' · kv-disk 与多并发可能冲突，请执行配置检查');
+    }
+    const names=[...(p?.adapters||[]),...[draft?.selectedModel,...(p?.extraModels||[])].map(id=>p?.models[id])].map(v=>v?.alias).filter(Boolean);
+    if(new Set(names).size!==names.length)warnings.push('模型或适配器别名重复');
+    box.hidden=!warnings.length;box.textContent=warnings.join(' · ');
     const locked = busy || snapshot?.service.restarting;
     byId('profile-dirty').hidden = !dirty;
     save.disabled = !dirty || locked;
@@ -134,7 +161,7 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
   function update(state) {
     if (snapshot?.settings.activeTag !== state.settings.activeTag) destinations.clear();
     snapshot = state;
-    byId('library-adapters').hidden=byId('profile-adapters').hidden=!state.settings.features?.['0.12.0'];
+    byId('profile-adapters').hidden=!state.settings.features?.['0.12.0'];
     byId('external-config').hidden = !state.launchConfig.configChange;
     updateButtons();
     const stamp = JSON.stringify([savedState(), state.settings.models, state.settings.activeTag, state.launchConfig]);
@@ -864,11 +891,29 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
     }
   }
 
-  byId('library-adapters').onclick=byId('profile-adapters').onclick=()=>openAdapters(draft,snapshot.settings.models,async next=>{
-    await api['profile:save'](next);
-    await refreshDraft();
-    toast('已保存启动配置，重启服务后生效');
-  });
+  let mountStamp,appendAdapter;
+  function adapters(item){
+    const mount=byId('adapter-mount'),settings=snapshot.settings;
+    const key=JSON.stringify([settings.activeTag,draft,settings.models.map(m=>[m.id,m.name])]);
+    if(key!==mountStamp){
+      mountStamp=key;
+      appendAdapter=null;
+      if(!settings.features?.['0.12.0'])mount.replaceChildren(el('p','','挂载适配器需要 Basalt 0.12.0 或更高版本。可以先在下方登记本地文件。'));
+      else if(!draft.selectedModel)mount.replaceChildren(el('p','','请先在模型库选用一个基础模型。'));
+      else appendAdapter=openAdapters(draft,settings.models,async next=>{
+        if(key!==mountStamp)throw Error('启动配置已变化，请重新编辑');
+        await api['profile:save'](next);
+        await refreshDraft();
+        mountStamp=null;
+        adapters();
+        toast('已保存启动配置，重启服务后生效');
+      },mount);
+    }
+    if(item){
+      if(!appendAdapter)throw Error('请先选用基础模型和支持适配器的引擎');
+      appendAdapter(item);
+    }
+  }
 
   async function persistDraft() {
     await api['profile:save'](draft);
@@ -1048,5 +1093,10 @@ function createProfileEditor({ api, el, button, pill, toast, cleanError, findDoc
 
   void api['profile:catalog']().then(result => { builtIn = result; mergeCatalog(); renderWhere(); render(); })
     .catch(error => { content.replaceChildren(el('p', 'error inset', cleanError(error))); });
-  return { update, changed };
+  return { update, changed,adapters,getDraft:()=>clone(draft),loadDraft(item){
+    if(busy||snapshot.service.restarting)return false;
+    if(changed()&&!confirm('替换尚未保存的修改？'))return false;
+    draft=clone({selectedModel:item.selectedModel,profile:item.profile});
+    mergeCatalog();fillScope();render();return true;
+  }};
 }

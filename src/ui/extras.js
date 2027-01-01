@@ -1,5 +1,5 @@
-function extraPanel(title){
-  const dialog=el('dialog','extras'),body=el('div'),status=el('p','feedback');
+function extraPanel(title,mount){
+  const dialog=mount||el('dialog','extras'),body=el('div'),status=el('p','feedback');
   function act(label,fn,kind='secondary'){
     const b=button(label,kind);
     b.onclick=async()=>{
@@ -11,18 +11,22 @@ function extraPanel(title){
     return b;
   }
   function line(...nodes){const box=el('div','actions');box.append(...nodes);return box;}
-  dialog.append(line(el('h2','',title),act('关闭',()=>dialog.close(),'ghost')),body,status);
-  document.body.append(dialog);
-  dialog.onclose=()=>dialog.remove();
-  dialog.showModal();
+  const head=line(el('h2','',title));
+  head.classList.add('extra-heading');
+  dialog.replaceChildren(head,body,status);
+  if(!mount){
+    head.append(act('关闭',()=>dialog.close(),'ghost'));
+    document.body.append(dialog);
+    dialog.onclose=()=>dialog.remove();
+    dialog.showModal();
+  }
   return {body,dialog,act,line,status};
 }
 
-function openAdapters(saved,library,commit){
+function openAdapters(saved,library,commit,mount){
   const next=structuredClone(saved),p=next.profile;
   const ids=[next.selectedModel,...p.extraModels].filter(Boolean);
-  const {body,dialog,act,line,status}=extraPanel('适配器管理');
-  dialog.classList.add('adapter-editor');
+  const {body,act,line,status}=extraPanel('模型挂载',mount);
   const rows=p.adapters??=[];
   const base=el('select'),alias=el('input'),params=el('textarea'),parts=el('section'),list=el('section');
   let editing=-1,files=[];
@@ -117,47 +121,18 @@ function openAdapters(saved,library,commit){
   });
   body.append(el('small','','共享基础模型的显存、视觉和上下文。无别名时将写入所示 base- 别名。仅挂载可信文件。'),
     list,line(labeled('基础模型',base),labeled('适配器别名（API 模型名）',alias)),line(act('选择文件',async()=>append(await api['adapter:pick'](false))),
-      act('PEFT 文件夹',async()=>append(await api['adapter:pick'](true))),migrate),
+      act('已下载',async()=>{
+        const items=await api['adapter:local']();
+        results.replaceChildren(...items.map(item=>act((item.base||'适配器')+' · '+item.file,()=>append(item))));
+        if(!items.length)status.textContent='暂无已下载的适配器';
+      }),act('PEFT 文件夹',async()=>append(await api['adapter:pick'](true))),migrate),
     line(labeled('Hugging Face 搜索词或仓库名',query),search),results,parts,
     labeled('采样与思考参数（可选 JSON）',params),
     el('small','','默认继承全局。例如 {"temperature":0.3,"reasoning-effort":"high"}'),
     line(save,act('清空编辑区',reset,'ghost')),line(act('保存列表和当前启动配置',async()=>{
       if(files.length||alias.value)throw Error('请先加入列表或清空编辑区');
-      await commit(next);dialog.close();
+      await commit(next);
     },'primary')));
   reset();
+  return item=>{append(item);parts.scrollIntoView({block:'center'});};
 }
-
-document.getElementById('bench-open').onclick=()=>{
-  const {body,act,line,status,dialog}=extraPanel('性能测试 · 最近 100 次');
-  const names={short:'短文本',long:'长提示词',multi:'多轮对话',parallel:'双请求并发',switch:'会话切换',vision:'视觉'};
-  const kind=el('select'),history=el('section');
-  for(const [id,label] of Object.entries(names))kind.add(new Option(label,id));
-  const fmt=v=>Number.isFinite(v)?v.toFixed(1):'—';
-  const pct=v=>Number.isFinite(v)?fmt(v*100)+'%':'—';
-  async function refresh(){
-    const records=await api['benchmark:history']();
-    history.replaceChildren();
-    for(const row of records.filter(r=>r.kind===kind.value)){
-      const title=el('strong','',row.alias+' · '+row.tag+' · 配置 '+row.config);
-      const table=el('table');
-      for(const cols of [['TPS','TTFT ms','预填充 TPS','耗时 ms','生成量','草稿接受','缓存复用'],
-        ...row.rows.map(r=>[fmt(r.tps),fmt(r.ttft),fmt(r.prefill),fmt(r.ms),r.tokens??'—',pct(r.acceptance),pct(r.reuse)])]){
-        const tr=el('tr');tr.append(...cols.map(v=>el('td','',v)));table.append(tr);
-      }
-      history.append(title,el('small','',new Date(row.date).toLocaleString()+' · 总耗时 '+fmt(row.elapsed)+' ms · 显存 '+(row.vram?bytes(row.vram):'—')+' · 系统内存 '+bytes(row.ram)),table);
-    }
-    if(!history.childElementCount)history.textContent='该场景还没有测试记录';
-  }
-  let running=false;
-  const run=act('开始测试',async()=>{
-    running=kind.disabled=true;status.textContent='测试中…';
-    try{await api['benchmark:run'](kind.value);await refresh();status.textContent='';}
-    finally{running=kind.disabled=false;}
-  },'primary');
-  dialog.addEventListener('close',()=>{if(running)void api['benchmark:cancel']();});
-  body.append(line(kind,run,act('取消测试',()=>api['benchmark:cancel'](),'ghost')),
-    el('small','','当前服务 · 每次请求最多生成 256 Token。每行对应一次请求。整机资源在开始、结束及每 5 秒采样，取最高值。未上报的指标显示 —。'),history);
-  kind.onchange=()=>refresh().catch(e=>status.textContent=cleanError(e));
-  kind.onchange();
-};

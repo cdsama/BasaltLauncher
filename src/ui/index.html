@@ -19,21 +19,28 @@
   <script src="harness.js" defer></script>
   <script src="tuning.js" defer></script>
   <script src="extras.js" defer></script>
+  <script src="work.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
   <aside class="sidebar">
-    <div class="brand"><img class="brand-icon" src="assets/basalt-mark.png" width="42" height="42" alt=""><div><strong>Basalt</strong><span>LAUNCHER</span></div></div>
+    <button class="brand" type="button" data-view="dashboard" aria-label="Basalt Launcher · 返回工作台">
+      <img class="brand-icon" src="assets/basalt-mark.png" width="42" height="42" alt="">
+      <span><strong>Basalt</strong><span>LAUNCHER</span></span>
+    </button>
     <nav id="nav" aria-label="页面导航">
       <button data-view="dashboard" class="active"><i class="ph ph-squares-four"></i>工作台</button>
       <button data-view="service" class="nav-child" id="service-nav" hidden><i class="ph ph-browser"></i>服务状态</button>
+      <button data-view="monitor" class="nav-child" id="monitor-nav" hidden><i class="ph ph-chart-line"></i>性能监控</button>
       <button data-view="tuning" class="nav-child" id="tuning-nav" hidden><i class="ph ph-sparkle"></i>AI 调参助手</button>
       <button data-view="api" class="nav-child" id="api-nav" hidden><i class="ph ph-brackets-curly"></i>API</button>
       <button data-view="models"><i class="ph ph-cube"></i>模型库 <span id="nav-count" class="nav-suffix">0</span></button>
+      <button data-view="adapters" class="nav-child"><i class="ph ph-stack"></i>适配器管理</button>
       <button data-view="market"><i class="ph ph-compass"></i>Hugging Face</button>
       <button data-view="releases"><i class="ph ph-package"></i>引擎版本 <span id="nav-update" class="nav-dot" hidden></span></button>
       <button data-view="docs" class="nav-child" id="docs-nav" hidden><i class="ph ph-book-open"></i>引擎文档</button>
       <button data-view="test"><i class="ph ph-flask"></i>模型测试</button>
+      <button data-view="lab" class="nav-child" id="lab-nav" hidden><i class="ph ph-gauge"></i>性能测试</button>
       <div class="nav-rule"></div>
       <button data-view="profile"><i class="ph ph-sliders-horizontal"></i>启动配置</button>
       <button data-view="settings"><i class="ph ph-gear"></i>设置</button>
@@ -60,7 +67,10 @@
       <section id="view-dashboard" class="view">
         <div class="page-head">
           <div><h1>工作台</h1><p>管理本机的 Basalt 推理服务。</p></div>
-          <button class="button secondary" data-view="profile"><i class="ph ph-sliders-horizontal"></i> 启动配置</button>
+          <div class="actions">
+            <button class="button secondary" id="connect-help">连接与诊断</button>
+            <button class="button secondary" data-view="profile"><i class="ph ph-sliders-horizontal"></i> 启动配置</button>
+          </div>
         </div>
         <article class="hero">
           <canvas id="terrain" aria-hidden="true"></canvas>
@@ -141,12 +151,17 @@
         </div>
       </section>
 
+      <section id="view-adapters" class="view work-panel" hidden>
+        <div class="page-head"><div><h1>适配器管理</h1><p>管理本地文件和 Hugging Face 下载，为基础模型配置 LoRA 或控制向量。</p></div>
+          <button class="button secondary" data-view="profile">启动配置</button></div>
+        <div class="panel inset extras adapter-editor" id="adapter-mount"></div>
+        <div class="panel inset extras" id="adapter-store"></div>
+      </section>
       <section id="view-models" class="view" hidden>
         <div class="page-head">
           <div><h1>模型库</h1><p>选择要运行的模型，或导入本地 .basalt 文件。</p></div>
           <div class="actions">
             <button class="button secondary" data-cmd="model:folder"><i class="ph ph-folder-open"></i> 模型目录</button>
-            <button class="button secondary" id="library-adapters" hidden><i class="ph ph-stack"></i> 适配器管理</button>
             <button class="button primary" data-cmd="model:import"><i class="ph ph-plus"></i> 导入模型</button>
           </div>
         </div>
@@ -274,6 +289,39 @@
         </div>
       </section>
 
+      <section id="view-lab" class="view work-panel" hidden>
+        <div class="page-head"><div><h1>性能测试</h1><p id="lab-model"></p></div><div class="actions"><button class="button secondary" id="lab-export">导出 JSON</button><button class="button secondary" id="lab-csv">导出 CSV</button></div></div>
+        <form class="panel inset work-stack" id="lab-form">
+          <div class="work-fields">
+            <label>测试场景<select name="kind"><option value="short">单次生成</option><option value="long">长提示词</option><option value="parallel">并发吞吐</option><option value="multi">多轮对话</option><option value="switch">会话切换</option><option value="vision">视觉理解</option></select></label>
+            <label>测试内容<select name="topic"><option value="code">编程</option><option value="zh">中文</option><option value="en">英文</option><option value="math">数学</option></select></label>
+            <label>输入填充（约 Token）<input type="number" name="length" min="0" max="1048576" value="0"></label>
+            <label>输出上限<input name="output" type="number" min="1" max="8192" value="256"></label>
+            <label>并发请求数<input type="number" name="parallel" value="2" min="2" max="16" disabled></label>
+            <label>正式轮数<input type="number" name="repeat" min="1" max="10" value="3"></label>
+            <label>预热轮数<input type="number" name="warm" min="0" max="5" value="1"></label>
+            <label>缓存策略<select name="cache"><option value="reuse">重复前缀</option><option value="fresh">每轮更换前缀</option></select></label>
+            <label>随机种子<input type="number" name="seed" min="0" max="2147483647" placeholder="引擎默认"></label>
+            <label>思考强度<select name="effort"></select></label>
+            <label id="lab-style">回答风格<select name="terse"><option value="">继承配置</option><option value="on">简洁</option><option value="off">正常</option></select></label>
+          </div>
+          <textarea name="prompt" placeholder="可选 · 自定义提示词，覆盖预设内容。历史仅保存提示词指纹。" rows="2"></textarea>
+          <div class="actions"><button class="button primary" type="submit" id="lab-run">开始测试</button><button class="button secondary" type="button" id="lab-stop" disabled>停止</button><span id="lab-status" role="status"></span></div>
+        </form>
+        <details class="panel inset"><summary>自动调优 · 主模型</summary><div class="work-stack">
+          <p>留空沿用原参数，多个整数用逗号分隔。上下文和视觉配置保持不变。使用上方测试设置，最多 24 组。确认后会暂停服务，结束时自动恢复原方案。中断后可用相同参数续测。</p>
+          <div class="work-fields"><label>spec 候选值<input id="grid-spec" value="8,16,32"></label><label>max-running 候选值<input id="grid-slots" value="1,2"></label>
+          <label>prefill 块大小<input id="grid-prefill" placeholder="如 4096,8192"></label><label>显存预留 MiB<input id="grid-reserve" placeholder="如 700,1024"></label>
+          <label>优先目标<select id="grid-sort"><option value="tps">单请求 TPS</option><option value="throughput">总吞吐量</option><option value="ttft">最低首字延迟</option><option value="vram">最低显存采样值</option></select></label></div>
+          <div class="actions"><button class="button secondary" id="grid-run">开始自动调优</button><button class="button ghost" id="grid-resume">续测未完成项</button></div>
+          <div id="grid-results"></div></div></details>
+        <div class="panel inset work-stack"><h2>测试记录</h2><p>勾选两条记录对比参数。预热不计入统计，显存为每秒采样的最高值。实际输入量由引擎上报。</p><div id="lab-history"></div><div id="lab-diff"></div></div>
+      </section>
+      <section id="view-monitor" class="view work-panel" hidden>
+        <div class="page-head"><div><h1>性能监控</h1><p>每 5 秒采样 · 仅记录统计值</p></div><div class="actions"><select id="monitor-window"><option value="180">最近 15 分钟</option><option value="720">最近 1 小时</option></select><button class="button secondary" id="usage-export">导出 CSV</button></div></div>
+        <div class="panel inset work-stack" id="monitor-job-panel" hidden><h2>本地请求</h2><div id="monitor-jobs"></div></div><div id="monitor-cards" class="work-fields"></div><div class="panel inset work-stack"><h2>请求与缓存</h2><div id="monitor-slots"></div></div>
+        <div class="panel inset work-stack"><div class="actions"><h2>推理统计</h2><select id="usage-days"><option value="1">今天</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option></select></div><div id="usage-table"></div></div>
+      </section>
       <section id="view-tuning" class="view" hidden>
         <div class="page-head">
           <div><h1>AI 调参助手</h1><p id="tune-engine"></p></div>
@@ -291,6 +339,11 @@
               <button class="button ghost" data-goal="降低显存占用，在保证基本对话体验的前提下调整 KV 精度或上下文长度。">节省显存</button>
               <button class="button ghost" data-goal="提高同时处理请求的能力，保留足够的单会话上下文和显存余量。">多路并发</button>
             </div>
+            <details id="tune-locks">
+              <summary>锁定参数 <span id="tune-count"></span><span id="tune-selected"></span></summary>
+              <p>勾选后助手无法修改该参数。下方显示已保存的值及来源，视觉参数始终保留。</p>
+              <div id="tune-options"></div>
+            </details>
             <textarea id="tune-goal" rows="5" maxlength="2000" aria-label="调参需求" placeholder="描述使用场景和限制，例如希望支持 64K 上下文，优先保留推理质量。"></textarea>
             <div class="actions"><button id="tune-generate" class="button primary"><i class="ph ph-sparkle"></i> <span id="tune-generate-label">生成并验证</span></button>
               <button id="tune-cancel" class="button secondary" hidden>停止</button>
@@ -318,7 +371,7 @@
           <label for="profile-scope" class="profile-scope-label">编辑范围<select id="profile-scope"><option value="">全局</option></select></label>
           <div class="actions"><span id="profile-dirty" class="pill amber" hidden>有未保存更改</span>
             <button class="button ghost" id="profile-revert" type="button" disabled>放弃更改</button>
-            <button class="button secondary" id="profile-adapters" type="button" hidden>适配器</button>
+            <button class="button secondary" id="profile-adapters" data-view="adapters" type="button" hidden>适配器</button>
             <button class="button primary" id="profile-save" type="button" disabled><i class="ph ph-floppy-disk"></i> 保存配置</button>
             <button class="button secondary" id="profile-restart" type="button" title="保存当前编辑并重启 Basalt" disabled><i class="ph ph-arrow-clockwise"></i> <span>重启服务</span></button></div>
         </div>
@@ -330,12 +383,13 @@
             <button id="profile-where-none" class="button ghost" type="button">全不选</button>
           </div>
         </div>
+        <p id="profile-validation" hidden></p>
         <div class="profile-layout">
           <div id="profile-navigation" class="panel profile-navigation" aria-label="参数分页"></div>
           <section id="profile-content" class="panel" aria-label="启动参数"><div class="empty">正在加载参数目录…</div></section>
         </div>
         <div class="actions profile-bottom">
-          <button class="button secondary" id="profile-history">配置快照</button>
+          <button class="button secondary" id="profile-presets">启动方案</button><button class="button secondary" id="profile-history">配置快照</button>
           <button class="button secondary" data-inspect="doctor">环境诊断</button>
           <button class="button secondary" data-inspect="check">检查配置</button>
           <button class="button secondary" data-inspect="plan">显存规划</button>
@@ -358,7 +412,7 @@
         <aside class="panel harness-sidebar" aria-label="测试会话">
           <div class="harness-sidebar-header">
             <h2>会话</h2>
-            <button class="button secondary" id="test-new-session" type="button"><i class="ph ph-plus"></i> 新会话</button>
+            <input id="test-find" type="search" placeholder="搜索会话标题"><button class="button secondary" id="test-new-session" type="button"><i class="ph ph-plus"></i> 新会话</button>
           </div>
           <div id="test-session" class="harness-session-list" role="group" aria-label="测试会话"></div>
           <div class="harness-resources">
@@ -379,7 +433,7 @@
             <div class="harness-header-title">
               <select id="test-target" aria-label="选择测试模型" data-no-translate disabled><option>服务尚未启动。</option></select>
               <div class="actions">
-                <button id="bench-open" type="button" class="button ghost">性能测试</button>
+                <button type="button" class="button ghost" id="test-search-text">查找消息</button><button class="button ghost" id="test-export" type="button">导出对话</button><button id="bench-open" type="button" class="button ghost">性能测试</button>
                 <button id="test-timeline" type="button" class="button ghost"><i class="ph ph-path"></i> 轨迹</button>
                 <button class="icon-button" type="button" data-view="settings" aria-label="测试设置" title="测试设置"><i class="ph ph-gear"></i></button>
                 <button class="icon-button" type="button" data-view="service" id="test-open" aria-label="打开服务状态" title="打开服务状态" disabled><i class="ph ph-browser"></i></button>
@@ -422,7 +476,7 @@
               <small id="queue-state"></small>
               <ol id="test-pending" aria-live="polite"></ol>
             </div>
-            <label class="sr-only" for="test-prompt">提示词</label>
+            <details class="test-system"><summary>会话系统提示词</summary><textarea id="test-system" name="system" rows="2" maxlength="8000" placeholder="按会话独立设置，随消息进入队列和请求轨迹"></textarea></details><label class="sr-only" for="test-prompt">提示词</label>
             <textarea id="test-prompt" name="prompt" maxlength="65000" rows="3" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
             <input type="file" id="test-files" multiple hidden>
             <ul id="test-file-list" aria-label="已添加的附件" hidden></ul>
@@ -547,7 +601,7 @@
           <label>关闭窗口时<select name="closeMode"><option value="ask">询问</option><option value="exit">直接退出</option><option value="tray">最小化到托盘</option></select></label>
           <button type="submit" class="button primary"><i class="ph ph-floppy-disk"></i> 保存设置</button>
         </form>
-        <form id="settings-form" class="panel inset settings-panel">
+        <div class="panel inset work-stack"><div class="actions"><button class="button secondary" id="network-check">测试下载连接</button><span>使用已保存的代理设置，不附带访问令牌</span></div><div id="network-results"></div></div><form id="settings-form" class="panel inset settings-panel">
           <div class="form-heading"><h2>引擎更新</h2></div>
           <label class="switch-line"><input name="autoCheck" type="checkbox"><span>自动检查更新<small>应用启动时检查一次，之后每小时检查。</small></span></label>
           <label class="switch-line"><input name="autoInstall" type="checkbox"><span>自动安装新版<small>服务空闲时下载最新版，并保留已安装的版本。</small></span></label>

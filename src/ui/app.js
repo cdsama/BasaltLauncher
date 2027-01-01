@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const api = window.desktop;
 const views = {
   dashboard: '工作台', service: '服务状态', api: 'API', models: '模型库', market: 'Hugging Face', releases: '引擎版本', docs: '引擎文档',
-  tuning:'AI 调参助手', profile: '启动配置', test: '模型测试', settings: '设置', transfers: '下载任务'
+  adapters:'适配器管理',monitor:'性能监控',lab:'性能测试',tuning:'AI 调参助手', profile: '启动配置', test: '模型测试', settings: '设置', transfers: '下载任务'
 };
 const phases = {
   stopped: ['服务停止', ''], preparing: ['初始化环境', 'amber'], loading: ['模型加载中', 'amber'],
@@ -225,6 +225,9 @@ function renderGlobal() {
   const serviceReady = servicePageAvailable();
   $('service-nav').hidden = !serviceReady;
   $('tuning-nav').hidden = !serviceReady;
+  $('lab-nav').hidden=!serviceReady&&!state.service.restarting;
+  $('monitor-nav').hidden=!serviceReady;
+  if(!serviceReady && (view==='monitor'||(view==='lab'&&!state.service.restarting)))navigate('dashboard');
   tuningEditor?.update(state);
   $('api-nav').hidden = !serviceReady;
   $('docs-nav').hidden = !engineDocsAvailable();
@@ -608,6 +611,9 @@ function renderModels() {
       tag.title='引擎文档 · '+[info.input?.join(' / '),info.maxContext && '上下文 '+info.maxContext,info.maxGpus && '最多 '+info.maxGpus+' 卡',info.recommend?.kv && '建议 KV '+info.recommend.kv.join(' / ')].filter(Boolean).join(' · ');
       children.push(tag);
     }
+    const details=button('详情','ghost');
+    details.onclick=()=>workbench.modelInfo(model,info);
+    children.push(details);
     if (model.missing) children.push(pill('文件丢失', 'amber'));
     if (!model.missing && model.id === selected) children.push(pill('已选用', 'green'));
     if (!model.missing && model.id !== selected) children.push(action('选用', 'model:select', model.id));
@@ -674,6 +680,11 @@ function renderReleases() {
     const controls = [];
     if (current) controls.push(pill('当前版本', 'green'));
     else if (installed) {
+      if(state.settings.activeTag){
+        const diff=button('兼容性报告','ghost');
+        diff.onclick=()=>workbench.versionDiff(item.tag);
+        controls.push(diff);
+      }
       const removing = state.removingEngines.includes(item.tag);
       const inUse = state.service.active && state.service.tag === item.tag;
       controls.push(action(state.service.active ? '切换并重启' : '启用', 'release:activate', item.tag, { disabled: state.service.restarting || state.service.phase === 'stopping' || removing }),
@@ -798,7 +809,7 @@ function renderTransfers() {
   $('transfer-list').replaceChildren(...(entries.length ? entries.map(entry => {
     const needsSource = entry.needsSource && entry.phase !== 'done';
     const retry = entry.kind === 'local' && ['error','paused'].includes(entry.phase) ? route('重新配置','models') : needsSource ? route('查找模型', 'market', 'secondary', 'magnifying-glass')
-      : taskButton(entry, entry.kind === 'release' ? 'release:install' : 'market:download', entry.tag || entry.id);
+      : taskButton(entry, entry.kind === 'release' ? 'release:install' : entry.kind==='adapter'?'adapter:download':'market:download', entry.tag || entry.id);
     const label = taskPhases[entry.phase];
     const amount = entry.bytes ? bytes(entry.bytes) : '0 B';
     const details = entry.error || (entry.total
@@ -1014,7 +1025,7 @@ function renderView() {
   const target = active?.dataset?.cmd;
   const value = active?.dataset?.value;
   const page = $('view-' + view);
-  const renderers = { dashboard: renderDashboard, service: () => { $('service-address').textContent = state.service.webUrl || state.service.url; },
+  const renderers = { adapters:()=>{profileEditor.update(state);profileEditor.adapters();workbench.storeAdapters();},lab:()=>workbench.update(state),monitor:()=>workbench.monitor(),dashboard: renderDashboard, service: () => { $('service-address').textContent = state.service.webUrl || state.service.url; },
     api: () => apiEditor.update(state.service, servicePageAvailable()),
     docs: () => documentEditor.update(state),
     models: () => { profileEditor.update(state); renderModels(); }, market: renderMarket,
@@ -1133,6 +1144,7 @@ function runTest(form, regenerate) {
   if (state.service.switchingTo || !$('test-target').value) return;
   input.model = $('test-target').value;
   input.session = harnessEditor.current();
+  input.system=$('test-system').value;
   const sent = regenerate ? [] : testAttachments.splice(0);
   if (!regenerate) {
     form.elements.prompt.value = '';
@@ -1574,6 +1586,7 @@ const harnessEditor = api && createHarnessEditor({ api, el, active: () => active
   }, onSession: renderTestTurn, onError: error => toast(cleanError(error), true),
   onCopy: text => void copy(text), onRegenerate: target => void runTest($('test-form'), target),
   onToolApproval: () => { if (view !== 'test') toast('模型测试正在等待工具授权'); } });
+const workbench=api && createWorkbench();
 const profileEditor = api && createProfileEditor({ api, el, button, pill, toast, cleanError, findDocumentation: (key, paths) => {
   navigate('docs');
   if (view === 'docs') void documentEditor.findSetting(key, paths);

@@ -84,6 +84,15 @@ let manualEngineJob;
 const removingEngines = new Set();
 let onlineRelease;
 const apiRequests = new Map();
+const jobIds=new WeakMap();
+function activeJobs(){
+  const jobs=[['模型测试',activeTest],['文档翻译 / 解释',activeDocTask],['AI 调参',tuningTask],['性能测试',benchTask],
+    ...Array.from(apiRequests,([id,ctrl])=>['API · '+id,ctrl])];
+  return jobs.filter(([,ctrl])=>ctrl&&!ctrl.signal.aborted).map(([label,ctrl])=>{
+    if(!jobIds.has(ctrl))jobIds.set(ctrl,randomUUID());
+    return {label,id:jobIds.get(ctrl),ctrl};
+  });
+}
 const environmentToken = process.env.HF_TOKEN?.trim() || '';
 let storedToken = '';
 let tokenError = '';
@@ -155,6 +164,9 @@ function snapshot() {
       .map(([id,r])=>[id,publicSettings.engineModern?r:{...r,label:r.label.replace('1017 / 1214','1017')}])), fields: require('./recipes.cjs').fields },
     converter: conversion.script(), converterStatus: conversion.status(), version: app.getVersion(), settings: publicSettings, latest, releases: releaseList, updateStatus, removingEngines: [...removingEngines],
     startup: { supportsStartAtLogin, startAtLogin },
+    tuneKeys:Object.fromEntries((runtime?.models||[]).map(m=>[m.id,tuning.tunableKeys({
+      model:require('./adapters.cjs').displayName(m.name),qwen4:m.qwen4,tag:runtime.tag,scan:documentation?.scan
+    })])),
     service: { ...service, active: Boolean(runtime), restarting }, hardware, attachmentExtensions, allowlistChoices,
     launchConfig: { configChange, modelInfo:documentation?.models, discovery: documentation?.scan, file: configFile, hasApiKey: Boolean(serviceKey.key), apiKeyReadError: Boolean(serviceKey.error),
       documentation: documentation && { status: documentation.status, matches: documentation.matches, where: documentation.where } },
@@ -579,6 +591,13 @@ async function activate(tag) {
       }
       if (plan.keyPath) await fileKey(plan.keyPath);
     }
+    const validate=plan&&tools8.modern(tag)&&!plan.config.server['mock-engine'];
+    if(validate){
+      const check=await tools8.inspect({root:plan.root,config:plan.config,base:plan.basePython,custom:plan.pythonPath,dir:dataDir,action:'check',log});
+      if(!check.ok)throw Error(check.errors?.[0]?.message||'目标版本配置未通过检查，已取消切换');
+      if(await checkExternal()||tuning.signature(prepareLaunch(tag).config)!==tuning.signature(plan.config))
+        throw Error('切换过程中配置已改变，请重新确认');
+    }
     if (closing || runtime !== current) return;
     if (current) await stopService();
     if (closing) return;
@@ -857,6 +876,8 @@ async function refreshHardware() {
   publish();
 }
 
+const usagePath=join(dataDir,'inference-usage.json');
+let monitoring=require('./monitor.cjs').create();
 async function refreshServiceMetrics() {
   const current = runtime;
   if (!current || current.readingVram || !service.reachable || !['loading', 'running'].includes(service.phase)) return;
@@ -867,7 +888,10 @@ async function refreshServiceMetrics() {
       if(current===runtime && service.phase==='loading') setService({detail:'服务准备中，等待性能指标就绪。'});
       return;
     }
-    if (current.modern) metrics.prom = await tools8.prometheus(current).catch(()=>null);
+    let raw='';
+    if (current.modern) metrics.prom = await tools8.prometheus(current,text=>{raw=text;}).catch(()=>null);
+    if(current===runtime&&!current.trial&&monitoring.record(current,raw,metrics.vram))
+      void writeData(usagePath,JSON.stringify(monitoring.read().usage)).catch(e=>log(e.message));
     if (current === runtime && service.phase !== 'stopping' &&
         (JSON.stringify(metrics.prom)!==JSON.stringify(service.prom) || metrics.contextLimit !== service.contextLimit || JSON.stringify(metrics.vram) !== JSON.stringify(service.vram))) setService(metrics);
   } finally { current.readingVram = false; }
@@ -990,7 +1014,9 @@ function startService(plan) {
   const controller = new AbortController();
   const reasoning = model ? documentedReasoning(model.name, model.source) : null;
   const current = {
-    launchSnapshot:{tag,profile:settings.profile,selectedModel:settings.selectedModel},
+    configHash:tuning.signature(config),engineParams:config.engine,trial:plan.trial,
+    saved:plan.trial?null:savedProfile(),
+    launchSnapshot:plan.trial?null:{tag,profile:settings.profile,selectedModel:settings.selectedModel},
     fingerprint:createHash('sha256').update(JSON.stringify(config)).digest('hex').slice(0,10),
     tag, modelRevision:0, models, entries:config.models,
     configuredAlias: config.models[0]?.alias, lazy: config.server.lazy, controller, reasoning,
@@ -1008,6 +1034,7 @@ function startService(plan) {
     load: null, reachable: false, loadedModel: '', reasoning
   };
   publish();
+  const activeFile=plan.trial?join(dataDir,'trial-'+current.instance+'.json'):configFile;
   current.done = (async () => {
     const { signal } = controller;
     try {
@@ -1039,15 +1066,18 @@ function startService(plan) {
       }
       const env = await engine.engineEnvironment();
       signal.throwIfAborted();
-      const args = launch.serveArgs(plan,configFile,liveKeyFile);
+      const args = launch.serveArgs(plan,activeFile,liveKeyFile);
       if (plan.skipped.length) log('当前版本未识别，已跳过：' + plan.skipped.join('、') + '\n');
       if (keyPath || key) {
         const apiKey = keyPath ? await fileKey(keyPath) : key;
         current.apiHeaders = { 'x-api-key': apiKey };
         if (!keyPath) await writeFile(liveKeyFile, apiKey + '\n', { mode: 0o600 });
       }
-      await external.generate(config,tools8.features(tag)['0.11.0']);
-      await checkExternal();
+      if(plan.trial)await writeFile(activeFile,JSON.stringify(config),{mode:0o600,flag:'wx'});
+      else{
+        await external.generate(config,tools8.features(tag)['0.11.0']);
+        await checkExternal();
+      }
       signal.throwIfAborted();
       log('启动 ' + service.tag + ' · ' + service.modelName + '\n');
       if (undocumented.length) log('当前发行文档未列出这些参数。由引擎验证：' + undocumented.join('、') + '\n');
@@ -1065,6 +1095,7 @@ function startService(plan) {
       if (!signal.aborted) setService({ phase: 'error', detail: error.message });
     } finally {
       controller.abort();
+      if(plan.trial)await rm(activeFile,{force:true}).catch(()=>{});
       if (key) await rm(liveKeyFile, { force: true }).catch(() => {});
       runtime = null;
       serviceView?.close();
@@ -1441,7 +1472,7 @@ async function testModel(input, filePaths = [], regenerate = false) {
       apiHeaders: { ...current.apiHeaders, 'x-session-id': session.id } };
     const options = sessionHarnessSettings(settings.harness, session.options);
     const result = await runHarness(testRuntime, { prompt, effort, terse, customEffort, filePaths }, options, context, {
-      stream: engine.streamTest, run: engine.run, request, signal, approve: toolApproval, locale: settings.locale,
+      system:String(input.system||'').trim().slice(0,8000),stream: engine.streamTest, run: engine.run, request, signal, approve: toolApproval, locale: settings.locale,
       record: event => send('desktop:test-timeline', event),
       notify: event => send('desktop:test-tool', event), getAllowlist: () => settings.harness.autoAllowlist, emit: delta => {
         text.content += delta.content;
@@ -1516,7 +1547,7 @@ function tuningAvailable() {
     throw new Error('请等待模型请求或服务操作完成。');
 }
 
-async function generateTune({id,goal,follow}) {
+async function generateTune({id,goal,follow,locked=[]}) {
   tuningAvailable();
   if (tuningTask) throw new Error('正在生成调参方案。');
   const rt=runtime;
@@ -1546,7 +1577,7 @@ async function generateTune({id,goal,follow}) {
     if (await checkExternal()) throw new Error('请先在启动配置中处理外部修改。');
     const model=require('./adapters.cjs').displayName(rt.models[index].name);
     const live=service.availableModels?.find(m=>m.id===rt.alias);
-    const result=await tuning.generate({runtime:rt,profile,id,model,tag,goal:goal.trim(),hardware,
+    const result=await tuning.generate({runtime:rt,profile,id,model,tag,locked,goal:goal.trim(),hardware,
       qwen4:rt.models[index].qwen4,live:rt.modelIds.length===1 || rt.entries[index]?.alias===rt.alias?live:null,
       scan:documentedByRelease.get(tag)?.scan,inspect,stream:engine.streamTest,signal,previous,
       notify:step=>send('desktop:tuning-step',step)});
@@ -1583,6 +1614,8 @@ async function commitTune(token,undo=false) {
     if (await checkExternal()) throw new Error('请先处理外部配置修改。');
     await profileHistory('save',previous);
     if (closing || stamp!==tuningRevision() || activeTest || activeDocTask || service.phase==='stopping') throw new Error('服务状态或配置已变化，未应用方案。');
+    const oldPlan=prepareLaunch();
+    if(runtime && runtime.configHash!==tuning.signature(oldPlan.config))throw Error('已保存配置不同于运行配置，请先同步');
     settings.profile=profile;
     settings.tuningUndo=undo?null:{token:randomUUID(),id:record.id,tag:settings.activeTag,model:record.model,
       time:Date.now(),changes,hadBlock:Object.hasOwn(previous.profile.models,record.id)};
@@ -1590,9 +1623,134 @@ async function commitTune(token,undo=false) {
     catch (error) {settings.profile=previous.profile;settings.tuningUndo=oldUndo;throw error;}
     pendingTune=null;
     await stopService();
-    if (!closing) startService(plan);
+    if (!closing) await safeRestart(plan,oldPlan,async()=>{
+      settings.profile=previous.profile;settings.tuningUndo=oldUndo;await save();
+    },profile.models[record.id]?.alias);
     return true;
   } finally { restarting=false;publish(); }
+}
+
+const bench=require('./benchmark.cjs');
+const labPath=join(dataDir,'tune-search.json');
+let autoTask;
+async function readJson(file,fallback){
+  return readFile(file,'utf8').then(JSON.parse).catch(e=>{if(e.code==='ENOENT')return fallback;throw e;});
+}
+function labStep(message){send('desktop:lab-step',message);}
+function savedProfile(){return structuredClone({profile:settings.profile,selectedModel:settings.selectedModel,tag:settings.activeTag});}
+function benchParams(current){
+  const alias=current.entries.find(m=>m.alias===current.alias)?.base||current.alias;
+  const block=current.entries.find(m=>m.alias===alias||(m.model&&basename(m.model)===alias))||current.entries[0];
+  return {...current.engineParams,...block};
+}
+async function storeBench(row){
+  await writeData(benchPath,JSON.stringify([row,...await benchHistory()].slice(0,100)));
+}
+async function readyTrial(plan,signal,alias){
+  signal.throwIfAborted();
+  if(closing)throw Error('应用正在关闭');
+  startService(plan);
+  const child=runtime;
+  const deadline=AbortSignal.any([signal,AbortSignal.timeout(300000)]);
+  while(runtime===child && service.phase!=='error'){
+    deadline.throwIfAborted();
+    if(service.reachable && service.phase==='running' && child.alias){
+      const target=alias||child.alias;
+      if(!service.availableModels?.some(m=>m.id===target))throw Error('找不到目标模型 '+target);
+      const rt={...child,alias:target};
+      const probe=await engine.streamTest(rt,{prepared:{model:target,messages:[{role:'user',content:'Reply OK'}],max_tokens:16,stream:true}},deadline,()=>{});
+      if(!probe.output?.trim()&&!probe.reasoning?.trim())throw Error('验证推理未返回内容');
+      return rt;
+    }
+    await new Promise(done=>setTimeout(done,350));
+  }
+  throw Error(service.detail||'引擎未能启动');
+}
+async function safeRestart(plan,oldPlan,restore,target){
+  try{
+    await readyTrial({...plan,resetTotals:false},new AbortController().signal,target);
+  }catch(error){
+    await stopService();
+    await restore();
+    if(closing)throw error;
+    try{await readyTrial({...oldPlan,resetTotals:false},new AbortController().signal);}
+    catch(back){throw Error('已回写原配置，恢复服务失败 · '+back.message);}
+    throw Error('新配置未通过启动验证，已恢复原服务 · '+error.message);
+  }
+}
+async function autoSearch(input){
+  tuningAvailable();
+  const original=runtime;
+  if(!original?.modern||service.phase!=='running'||tuningTask||autoTask||original.modelIds[0]!==settings.selectedModel)
+    throw Error('请先按保存的配置启动主模型');
+  const base=savedProfile(),plan=prepareLaunch();
+  if(tuning.signature(plan.config)!==original.configHash||await checkExternal())throw Error('保存的配置与运行状态不同，请先同步');
+  const grid=bench.grid(input.spec,input.slots,input.prefill,input.reserve);
+  const opts=bench.options(input);
+  if(opts.kind==='vision')throw Error('自动调优仅运行文本场景');
+  const key=tuning.signature([base,grid,opts]);
+  const prior=await readJson(labPath,null);
+  if(input.resume&&prior?.key!==key)throw Error('没有匹配的任务，请检查测试设置、启动参数和候选值');
+  const job=input.resume?prior:{key,results:[],grid};
+  if(job.results.filter(r=>r.id).length===grid.length)return job;
+  if(runtime!==original||autoTask||benchTask||restarting||closing)throw Error('服务状态已变化');
+  const ctrl=autoTask=new AbortController();
+  restarting=true;publish();
+  let stopped=false;
+  try{
+    const answer=await dialog.showMessageBox(window,{type:'warning',buttons:['取消','暂停服务并测试'],cancelId:0,defaultId:0,
+      message:'自动测试 '+grid.length+' 组参数？',detail:'会中断此启动器管理的服务和外部请求，测试主模型后恢复当前启动配置。结果只供选择，不会自动应用。'});
+    if(answer.response!==1||runtime!==original||closing)return;
+    if(activeTest||activeDocTask||await checkExternal()||key!==tuning.signature([savedProfile(),grid,opts]))throw Error('配置或请求已变化');
+    await profileHistory('save',base);
+    ctrl.signal.throwIfAborted();
+    await writeData(labPath,JSON.stringify(job));
+    ctrl.signal.throwIfAborted();
+    await stopService();stopped=true;
+    for(const values of grid){
+      ctrl.signal.throwIfAborted();
+      const same=r=>Object.keys(values).every(k=>r[k]===values[k]);
+      if(job.results.some(r=>r.id&&same(r)))continue;
+      const next=structuredClone(base);
+      Object.assign(next.profile.models[base.selectedModel]??={},values);
+      const label=Object.entries(values).map(([k,v])=>k+' '+v).join(' · ');
+      labStep(label+' · 检查配置与显存');
+      let result={...values};
+      try{
+        const candidate=prepareLaunch(base.tag,next);
+        if(Object.entries(values).some(([k,v])=>candidate.skipped.includes(k)||candidate.config.models[0][k]!==v))
+          throw Error('当前引擎或模型不支持这组参数');
+        const inspect=action=>tools8.inspect({root:candidate.root,config:candidate.config,base:candidate.basePython,custom:candidate.pythonPath,dir:dataDir,action,index:0,log,signal:ctrl.signal});
+        const check=await inspect('check');
+        if(!check.ok)throw Error(check.errors?.[0]?.message||'配置检查失败');
+        const mem=tuning.summary(await inspect('plan'));
+        if(!['fits','ram'].includes(mem.verdict)||mem.skipped.some(k=>k in values))throw Error(mem.why||'显存规划未通过');
+        labStep(label+' · 加载模型');
+        candidate.config.server={...candidate.config.server,host:'127.0.0.1',port:require('node:crypto').randomInt(20000,40000),open:false};
+        for(const k of ['web-host','web-port','totals-file','totals-reset'])delete candidate.config.server[k];
+        candidate.listening=launch.listenSettings(candidate.config);
+        const rt=await readyTrial({...candidate,web:null,trial:true,resetTotals:false},ctrl.signal,candidate.config.models[0].alias);
+        rt.params=benchParams(rt);
+        const row=await bench.run(rt,opts,null,AbortSignal.any([ctrl.signal,rt.controller.signal,AbortSignal.timeout(900000)]),s=>labStep(label+' · '+s));
+        row.snapshot=next;await storeBench(row);
+        Object.assign(result,{id:row.id,tps:row.stats.tps.median,ttft:row.stats.ttft.median,throughput:row.throughput.median,vram:row.vram});
+      }catch(e){ctrl.signal.throwIfAborted();result.error=e.message.slice(0,350);}
+      finally{await stopService();}
+      job.results=job.results.filter(r=>!same(r));
+      job.results.push(result);
+      await writeData(labPath,JSON.stringify(job));
+    }
+    return job;
+  }catch(error){
+    if(!ctrl.signal.aborted)throw error;
+  }finally{
+    try{
+      if(stopped&&!closing){
+        labStep('恢复原服务');
+        await readyTrial({...plan,resetTotals:false},new AbortController().signal,original.alias);
+      }
+    }finally{autoTask=null;restarting=false;publish();}
+  }
 }
 
 let benchTask;
@@ -1603,24 +1761,48 @@ async function benchHistory(){
 async function benchmark(kind){
   const current=runtime;
   if(!current?.alias || service.phase!=='running'||benchTask||activeTest||tuningTask||current.switchingTo)throw Error('请等待服务空闲并加载模型');
+  if(restarting)throw Error('请等待服务就绪');
+  const opts=bench.options(kind);
   const controller=benchTask=new AbortController();
   try{
-    const rt={...current};
+    const rt={...current,params:benchParams(current)};
     const signal=AbortSignal.any([current.controller.signal,controller.signal,AbortSignal.timeout(600000)]);
-    const image=kind==='vision'?(await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]})).filePaths[0]:null;
-    if(kind==='vision'&&!image)return;
-    const row=await require('./benchmark.cjs').run(rt,kind,image,signal);
+    const image=opts.kind==='vision'?(await dialog.showOpenDialog(window,{properties:['openFile'],filters:[{name:'图片',extensions:['png','jpg','jpeg','webp']}]})).filePaths[0]:null;
+    if(opts.kind==='vision'&&!image)return;
+    const row=await bench.run(rt,opts,image,signal,labStep);
     signal.throwIfAborted();
-    await writeData(benchPath,JSON.stringify([row,...await benchHistory()].slice(0,100)));
+    row.snapshot=current.saved;await storeBench(row);
     return row;
+  }catch(error){
+    if(!controller.signal.aborted)throw error;
   }finally{controller.abort();benchTask=null;}
 }
 
 function bindHandlers() {
   const actions = {
+    'monitor:abort':id=>activeJobs().find(r=>r.id===id)?.ctrl.abort(),
+    'monitor:read':async count=>{
+      const {points,usage}=monitoring.read();
+      let slots=[];
+      if(runtime&&service.reachable&&!runtime.trial){
+        try{
+          const res=await fetch(runtime.url+'/slots',{headers:runtime.apiHeaders,signal:AbortSignal.timeout(2000),redirect:'error'});
+          const data=res.ok?await res.json():[];
+          slots=(Array.isArray(data)?data:data.slots||[]).slice(0,128).map(require('./monitor.cjs').slot);
+        }catch{}
+      }
+      const since=Date.now()-(count===720?3600000:900000);
+      return {points:points.filter(p=>p.time>=since),usage,slots,jobs:activeJobs().map(({label,id})=>({label,id}))};
+    },
     'benchmark:run':benchmark,
     'benchmark:history':benchHistory,
-    'benchmark:cancel':()=>benchTask?.abort(),
+    'benchmark:cancel':()=>{benchTask?.abort();autoTask?.abort();},
+    'benchmark:auto':autoSearch,
+    'benchmark:rank':()=>readJson(labPath,null),
+    'benchmark:delete':async id=>{
+      if(benchTask||autoTask)throw Error('测试中');
+      await writeData(benchPath,JSON.stringify((await benchHistory()).filter(r=>(r.id||r.date)!==id)));
+    },
     snapshot: () => ({ ...snapshot(), logs }),
     'launcher-update:info': updater.info,
     'launcher-update:check': async () => {
@@ -1681,8 +1863,46 @@ function bindHandlers() {
       await save();
       publish();
     },
+    'model:details':id=>packs.details(getModel(id).path),
+    'release:diff':async tag=>{
+      const from=settings.activeTag;
+      if(!from||![tag,from].every(v=>settings.installed.includes(v)))throw Error('请先选择已安装的引擎');
+      const data={items:[]};
+      await discovery.compareSchema(data,engineRoot(tag),{root:engineRoot(from),tag:from});
+      const p=settings.profile;
+      const keys=new Set([p.server,p.engine,p.cli,...Object.values(p.models)].flatMap(Object.keys));
+      if(p.adapters?.length)keys.add('adapter');
+      const warnings=require('./adapters.cjs').warnings(settings,tools8.features(tag)['0.12.0']);
+      for(const [version,list] of Object.entries(tools8.since))
+        if(!tools8.features(tag)[version])for(const k of list)if(keys.has(k))warnings.push(k+' 需要 '+version+' 或更高版本');
+      const rows=data.comparison?.delta.map(r=>({...r,used:keys.has(r.key)}));
+      return {from,tag,warnings,rows};
+    },
+    'service:diagnosis':()=>require('./diagnosis.cjs').diagnose(service.detail,logs),
     'model:remove': removeModel,
     'model:folder': id => id ? shell.showItemInFolder(getModel(id).path) : openFolder(settings.modelDir),
+    'adapter:manage':async(op,file)=>{
+      const path=join(dataDir,'adapter-library.json');
+      const entries=await readJson(path,[]);
+      if(op==='list'){
+        const list=[];
+        for(const item of entries){
+          try{list.push({...await adapterInfo(item),size:(await stat(item)).size});}
+          catch{list.push({file:item,missing:true});}
+        }
+        return list;
+      }
+      if(op==='remove'){
+        await writeData(path,JSON.stringify(entries.filter(v=>v!==file)));
+        return;
+      }
+      if(!['file','folder'].includes(op))throw Error('无效操作');
+      const selected=(await dialog.showOpenDialog(window,op==='folder'?{properties:['openDirectory']}:
+        {properties:['openFile'],filters:[{name:'适配器',extensions:['gguf','safetensors']}]})).filePaths[0];
+      if(!selected)return;
+      const item=await adapterInfo(op==='folder'?join(selected,'adapter_model.safetensors'):selected);
+      if(!entries.includes(item.file))await writeData(path,JSON.stringify([...entries,item.file]));
+    },
     'adapter:pick':async folder=>{
       const path=(await dialog.showOpenDialog(window,folder?{properties:['openDirectory']}:
         {properties:['openFile'],filters:[{name:'LoRA / Control Vector',extensions:['gguf','safetensors']}]})).filePaths[0];
@@ -1698,13 +1918,34 @@ function bindHandlers() {
         return {id,name:files[0].path,size:files.reduce((n,f)=>n+f.size,0)};
       });
     },
+    'adapter:local':async()=>{
+      const {readdir}=require('node:fs/promises'),root=join(settings.modelDir,'adapters'),items=[];
+      for(const id of await readdir(root).catch(()=>[])){
+        if(!/^[a-f0-9]{64}$/.test(id))continue;
+        for(const file of await readdir(join(root,id)).catch(()=>[])){
+          if(/\.gguf$|^adapter_model\.safetensors$/i.test(file))
+            try{items.push({...await adapterInfo(join(root,id,file)),size:(await stat(join(root,id,file))).size});}catch{continue;}
+        }
+      }
+      return items;
+    },
     'adapter:download':async id=>{
-      const files=adapterFiles.get(id);
+      const files=adapterFiles.get(id)??(transfers.get(id)?.kind==='adapter'?transfers.get(id).asset.files:null);
       if(!files) throw Error('请重新选择适配器');
       const dir=join(settings.modelDir,'adapters',id);
-      await mkdir(dir,{recursive:true});
-      for(const file of files) await download(requestAsset,file,join(dir,basename(file.path)),{
-        headers:catalog.hfHeaders(getHfToken()),signal:AbortSignal.timeout(3600000),progress:()=>{}});
+      const size=files.reduce((sum,f)=>sum+f.size,0);
+      await startTransfer({id,kind:'adapter',label:'适配器 · '+files[0].path,destination:dir,asset:{files,size},action:async(signal,progress)=>{
+        await mkdir(dir,{recursive:true});
+        let offset=0;
+        for(const file of files){
+          await download(requestAsset,file,join(dir,basename(file.path)),{
+            headers:catalog.hfHeaders(getHfToken()),signal,progress:(phase,n)=>progress(phase,offset+n,size)});
+          offset+=file.size;
+        }
+      }});
+      const task=transfers.get(id);
+      await task.promise;
+      if(task.phase!=='done')throw Error(task.error||'下载已暂停');
       return adapterInfo(join(dir,basename(files[0].path)));
     },
     'market:search': term => catalog.searchModels(request, String(term ?? '').slice(0, 150), getHfToken()),
@@ -1735,6 +1976,35 @@ function bindHandlers() {
       return tools8.inspect({root:engineRoot(tag),config,base:settings.pythonPath,custom:profile.cli.python,
         folder:existsSync(settings.modelDir)?settings.modelDir:null,dir:dataDir,action,index:Math.max(0,ids.indexOf(model)),reclaim,log});
     },
+    'profiles:manage': async (op,name,value)=>{
+      const path=join(dataDir,'launch-presets.json');
+      const rows=await readJson(path,[]);
+      if(op==='list')return rows;
+      const index=rows.findIndex(r=>r.name===name);
+      if(op==='delete'&&index>=0)rows.splice(index,1);
+      else{
+        const next=String(op==='rename'?value:name).trim();
+        if(!next||next.length>80||rows.some(r=>r.name===next))throw Error('名称无效或已存在');
+        if(op==='rename'&&index>=0)rows[index].name=next;
+        else if(op==='save'){
+          const ids=settings.models.map(m=>m.id);
+          if(value.selectedModel&&!ids.includes(value.selectedModel))throw Error('模型不存在');
+          rows.push({name:next,tag:value.tag||settings.activeTag,selectedModel:value.selectedModel,
+            profile:launch.normalizeProfile(value.profile,ids,documentedByRelease.get(value.tag||settings.activeTag)?.scan)});
+        }else throw Error('未找到方案');
+      }
+      await writeData(path,JSON.stringify(rows,null,2));
+    },
+    'network:check':()=>Promise.all(['https://api.github.com/repos/jesdga95/basalt/releases/latest','https://raw.githubusercontent.com/jesdga95/basalt/main/README.md','https://huggingface.co/api/models?limit=1'].map(async url=>{
+      const start=Date.now(),host=new URL(url).host;
+      let route='—';
+      try{
+        route=await remoteSession.resolveProxy(url);
+        const res=await request(url,{signal:AbortSignal.timeout(10000)});
+        await res.body?.cancel();
+        return [host,route,res.status,Date.now()-start];
+      }catch(e){return [host,route,e.message,Date.now()-start];}
+    })),
     'profile:history': (mode,value) => profileHistory(mode,value),
     'profile:catalog': () => profileGroups,
     'profile:scan': rescanParameters,
@@ -1900,6 +2170,7 @@ function bindHandlers() {
   for (const [name, handler] of Object.entries(actions)) {
     ipcMain.handle(name, (event, ...args) => {
       if (event.sender !== window?.webContents || event.senderFrame?.url !== pageUrl) throw new Error('无效的请求来源。');
+      if(autoTask && /^(service:|profile:(save|import|external|api-key)|model:|release:(activate|remove)|settings:save|tuning:|test:run)/.test(name))throw Error('自动调优中，请先停止调优');
       return handler(...args);
     });
   }
@@ -1948,6 +2219,8 @@ else {
     try { startAtLogin = readStartAtLogin(); }
     catch (error) { log('读取 Windows 启动项失败 · ' + error.message + '\n'); }
     await testSessions.load();
+    const priorUsage=await readJson(usagePath,[]).catch(()=>[]);
+    monitoring=require('./monitor.cjs').create(Array.isArray(priorUsage)?priorUsage:[]);
     remoteSession = session.fromPartition('basalt-downloads', { cache: false });
     await remoteSession.setProxy(proxyConfig(settings.proxy));
     await Promise.all([restoreDownloads(), restoreToken(), restoreApiKey()]);
@@ -1972,6 +2245,7 @@ else {
     if (closing) return;
     event.preventDefault();
     closing = true;
+    autoTask?.abort();benchTask?.abort();
     const jobs = [...transfers.values()].map(transfer => {
       transfer.controller?.abort();
       return transfer.promise;

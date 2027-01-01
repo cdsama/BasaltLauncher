@@ -81,4 +81,21 @@ async function space(directory,bytes) {
   const free = info.bavail*info.bsize;
   if (free<bytes) throw new Error('磁盘空间不足，预计至少需要 '+Math.ceil(bytes/1073741824)+' GiB，可用 '+Math.floor(free/1073741824)+' GiB。');
 }
-module.exports = { group, inspect, space, partName };
+async function details(path){
+  const meta=await inspect(path),parts=[],sections=[];
+  for(const file of meta.parts?.length?meta.parts:[meta.path]){
+    const h=await header(file);
+    parts.push({file,size:h?.size??meta.size});
+    if(!h||h.index)continue;
+    const count=h.buffer.readUInt32LE(12);
+    if(count>511)throw Error('模型段表超出文件头');
+    for(let i=0;i<count;i++){
+      const pos=64+i*128;
+      const name=h.buffer.toString('utf8',pos,pos+64).split('\0')[0];
+      const offset=Number(h.buffer.readBigUInt64LE(pos+64)),size=Number(h.buffer.readBigUInt64LE(pos+72));
+      sections.push({name,offset,size});
+    }
+  }
+  return {parts,sections,qwen4:meta.qwen4,version:meta.version};
+}
+module.exports = { details, group, inspect, space, partName };

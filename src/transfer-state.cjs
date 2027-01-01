@@ -29,7 +29,7 @@ async function savedBytes(path, fallback) {
   catch { return size(fallback); }
 }
 
-async function restoreTransfer(record, { downloadsDir, installed, models }) {
+async function restoreTransfer(record, { downloadsDir, modelDir, installed, models }) {
   if (!record || typeof record !== 'object') return null;
   const { id, kind, tag } = record;
   let asset;
@@ -51,6 +51,14 @@ async function restoreTransfer(record, { downloadsDir, installed, models }) {
     destination = join(downloadsDir, location.name);
     label = location.name;
     finished = installed.includes(tag);
+  } else if(kind==='adapter'){
+    if(!modelDir||!Array.isArray(record.asset?.files))return null;
+    const files=record.asset.files.map(f=>savedAsset(modelAssetLocation(f.repo,f.revision,f.path,true),f));
+    if(!files.length||files.some(f=>!f||!/(\.gguf$|^adapter_(config\.json|model\.safetensors)$)/i.test(basename(f.path)))||
+      createHash('sha256').update(files[0].url).digest('hex')!==id)return null;
+    destination=join(modelDir,'adapters',id);
+    label='适配器 · '+files[0].path;
+    asset={files,size:files.reduce((n,f)=>n+f.size,0)};
   } else if (kind === 'conversion') {
     const source = record.asset;
     if (!Array.isArray(source?.inputs) || typeof record.destination !== 'string' || !isAbsolute(record.destination)) return null;
@@ -86,7 +94,7 @@ async function restoreTransfer(record, { downloadsDir, installed, models }) {
   const phase = finished || record.phase === 'done' ? 'done' : record.phase === 'error' ? 'error' : 'paused';
   const total = asset?.size || size(record.total);
   const bytes = phase === 'done' ? total || size(record.bytes)
-    : kind === 'conversion' ? size(record.bytes) : await savedBytes(destination, record.bytes);
+    : ['adapter','conversion'].includes(kind) ? size(record.bytes) : await savedBytes(destination, record.bytes);
   const elapsedMs = Number.isFinite(record.metrics?.elapsedMs) ? Math.max(0, record.metrics.elapsedMs) : 0;
   const transferredBytes = size(record.metrics?.transferredBytes);
   const averageSpeed = elapsedMs > 0 && transferredBytes > 0 ? transferredBytes * 1000 / elapsedMs : null;

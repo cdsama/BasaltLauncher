@@ -246,6 +246,52 @@ function createHarnessEditor({ api, el, active, onDelete, onSession, onError, on
     return element;
   }
 
+  const systemDrafts=new Map();
+  get('search-text').onclick=()=>{
+    const {body,dialog}=extraPanel('查找当前会话');
+    const field=el('input'),results=el('div','work-stack');
+    field.type='search';field.placeholder='搜索用户消息和模型回答';
+    const current=snapshot.current;
+    field.oninput=()=>{
+      const q=field.value.trim().toLowerCase();results.replaceChildren();
+      if(!q)return;
+      const matches=[];
+      for(const [index,turn] of current.turns.entries()){
+        for(const [name,value] of [['用户',!turn.userDeleted&&turn.prompt],['助手',!turn.assistantDeleted&&turn.output]]){
+          if(!value)continue;
+          const pos=value.toLowerCase().indexOf(q);
+          if(pos>=0)matches.push({index,turn,name,value,pos});
+        }
+      }
+      results.append(el('small','',matches.length+' 条匹配消息'));
+      let offset=0;
+      const more=el('button','button ghost','继续显示');
+      more.onclick=()=>{
+        more.remove();
+        for(const {index,turn,name,value,pos} of matches.slice(offset,offset+30)){
+          const hit=el('button','button ghost message-hit','第 '+(index+1)+' 轮 · '+name+' · '+value.slice(Math.max(pos-30,0),pos+80));
+          hit.onclick=()=>{
+            dialog.close();
+            if(snapshot.current.id!==current.id)return;
+            const count=snapshot.current.turns.length-index;
+            if(count>visible&&!active()){
+              visible=count;renderHistory(snapshot.current.turns);
+            }
+            const row=[...history.children].find(n=>n.dataset.turn===turn.id);
+            if(!row)return onError('请在生成完成后定位较早的消息');
+            const target=row.querySelector(name==='用户'?'.harness-user':'.harness-answer')||row;
+            target.scrollIntoView({block:'center'});target.classList.add('message-match');
+            setTimeout(()=>target.classList.remove('message-match'),2500);
+          };
+          results.append(hit);
+        }
+        offset+=30;
+        if(offset<matches.length)results.append(more);
+      };
+      more.onclick();
+    };
+    body.append(field,results);field.focus();
+  };
   function render(next, revealTurn) {
     const follow = nearEnd();
     const changed = snapshot?.current?.id !== next.current?.id;
@@ -253,6 +299,14 @@ function createHarnessEditor({ api, el, active, onDelete, onSession, onError, on
     snapshot = next;
     timeline.sync(changed, active());
     const current = next.current;
+    if(changed)get('system').value=systemDrafts.get(current.id)||'';
+    get('system').oninput=()=>systemDrafts.set(current.id,get('system').value);
+    get('export').onclick=()=>{
+      const md=current.turns.flatMap(t=>[!t.userDeleted&&'## 用户\n\n'+t.prompt,!t.assistantDeleted&&t.output&&'## 助手\n\n'+t.output]).filter(Boolean).join('\n\n');
+      const link=el('a');link.href=URL.createObjectURL(new Blob([md],{type:'text/markdown'}));link.download='conversation.md';link.click();
+      setTimeout(()=>URL.revokeObjectURL(link.href),2000);
+    };
+    get('find').oninput=()=>{for(const row of sessions.children)row.hidden=!row.textContent.toLowerCase().includes(get('find').value.trim().toLowerCase());};
     if (changed) prompt.value = drafts.get(current.id) || '';
     const keepFocus = sessions.contains(document.activeElement);
     sessions.replaceChildren(...next.sessions.map(item => {
@@ -283,6 +337,7 @@ function createHarnessEditor({ api, el, active, onDelete, onSession, onError, on
       get(key + '-clear').hidden = !current[key];
     }
     if (changed) visible = 30;
+    get('find').oninput();
     renderHistory(current.turns);
     get('empty').hidden = Boolean(current.turns.length);
     live.hidden = true;

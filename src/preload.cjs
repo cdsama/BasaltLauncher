@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const actions = [
-  'service:recover','adapter:pick','adapter:search','adapter:files','adapter:download','benchmark:run','benchmark:history','benchmark:cancel','snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder', 'release:current-folder',
+  'model:details','adapter:manage','release:diff','monitor:abort','service:diagnosis','profiles:manage','network:check','adapter:local','service:recover','adapter:pick','adapter:search','adapter:files','adapter:download','monitor:read','benchmark:auto','benchmark:rank','benchmark:delete','benchmark:run','benchmark:history','benchmark:cancel','snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder', 'release:current-folder',
   'release:link', 'release:choose', 'release:import',
   'model:source', 'model:convert', 'model:resplit', 'model:discard', 'model:converter-download', 'model:converter-status', 'model:converter-files', 'model:import', 'model:select', 'model:remove', 'model:folder',
   'market:search', 'market:files', 'market:download', 'market:source-only', 'market:token', 'transfer:pause', 'transfer:clear',
@@ -37,7 +37,7 @@ desktop['test:save-queues'] = jobs => ipcRenderer.invoke('test:save-queues', job
 })));
 desktop['test:run'] = (input, files = []) => ipcRenderer.invoke('test:run', input, files.map(filePath));
 desktop['launcher-update:drop'] = file => ipcRenderer.invoke('launcher-update:inspect', webUtils.getPathForFile(file));
-for (const event of ['state', 'tuning-step', 'log', 'log-reset', 'test-delta', 'test-timeline', 'test-tool', 'test-approval', 'service-page-status', 'api-event', 'docs-progress', 'launcher-update-progress']) {
+for (const event of ['state','lab-step', 'tuning-step', 'log', 'log-reset', 'test-delta', 'test-timeline', 'test-tool', 'test-approval', 'service-page-status', 'api-event', 'docs-progress', 'launcher-update-progress']) {
   desktop['on:' + event] = callback => ipcRenderer.on('desktop:' + event, (_event, value) => callback(value));
 }
 contextBridge.exposeInMainWorld('desktop', desktop);

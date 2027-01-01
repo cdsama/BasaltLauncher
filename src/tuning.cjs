@@ -4,8 +4,8 @@ const {normalizeProfile} = require('./launch-profile.cjs');
 const {fields} = require('./profile-options.cjs');
 
 // No commands, paths, server settings or model bindings are accepted from the model.
-const keys = ['terse','max-context','kv','spec','max-running','kv-pool','prefill','vram-reserve-mib','kv-resident'];
-const limits = {'max-context':[512,4194304],spec:[0,64],'max-running':[1,64],
+const keys = ['ple-io','conversation-cache-mib','conversation-cache-slots','conversation-cache-prefault-mib','checkpoint-pool-mib','terse','max-context','kv','spec','max-running','kv-pool','prefill','vram-reserve-mib','kv-resident'];
+const limits = {'conversation-cache-mib':[0,65536],'conversation-cache-slots':[1,64],'conversation-cache-prefault-mib':[0,32768],'checkpoint-pool-mib':[256,32768],'max-context':[512,4194304],spec:[0,64],'max-running':[1,64],
   'vram-reserve-mib':[128,65536],'kv-resident':[0,4194304]};
 const pick = block=>Object.fromEntries(keys.filter(k=>block?.[k]!=null).map(k=>[k,block[k]]));
 const signature = value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -54,14 +54,19 @@ function restore(profile,undo) {
   return next;
 }
 
-async function generate({runtime,profile,id,model,qwen4,tag,hardware,live,goal,scan,inspect,stream,signal,notify,previous}) {
+function tunableKeys({model,qwen4,tag,scan}){
+  return keys.filter(k=>!scan?.unavailable?.includes(k) &&
+    (k!=='conversation-cache-prefault-mib'||require('./catalog.cjs').compareVersions(tag,'0.11.0')>=0) &&
+    (k!=='ple-io'||qwen4||/qwen4|deepseek|hy4/i.test(model)) &&
+    (k!=='terse'||((qwen4??/qwen4/i.test(model))&&require('./catalog.cjs').compareVersions(tag,'0.12.0')>=0)));
+}
+async function generate({runtime,locked=[],profile,id,model,qwen4,tag,hardware,live,goal,scan,inspect,stream,signal,notify,previous}) {
   notify('正在读取当前配置并规划显存');
   const baseline=await inspect(profile,'plan');
   signal.throwIfAborted();
   const before=summary(baseline);
   const current={...pick(profile.engine),...pick(profile.models[id])};
-  const allowed=keys.filter(k=>!scan?.unavailable?.includes(k) &&
-    (k!=='terse'||((qwen4??/qwen4/i.test(model))&&require('./catalog.cjs').compareVersions(tag,'0.12.0')>=0)));
+  const allowed=tunableKeys({model,qwen4,tag,scan}).filter(k=>!locked.includes(k));
   const context={model,engine:tag,adapterCount:profile.adapters?.filter(a=>a.base===profile.models[id]?.alias).length||0,
     sharedSettings:'Adapters share base GPU, vision, context and concurrency. Only tune the base. Preserve vision. Avoid kv-disk with concurrency above one.',
     architecture:baseline.model,gpus:hardware.gpus,config:current,
@@ -104,4 +109,4 @@ async function generate({runtime,profile,id,model,qwen4,tag,hardware,live,goal,s
   if (!['fits','ram'].includes(after.verdict)) errors.push(after.why || '显存规划未通过。');
   return {...result,check:check.ok===true,before,after,errors,valid:check.ok===true&&!errors.length};
 }
-module.exports={signature,generate,restore,proposal,summary,keys};
+module.exports={tunableKeys,signature,generate,restore,proposal,summary,keys};

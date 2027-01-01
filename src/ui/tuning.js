@@ -7,8 +7,40 @@ function createTuningEditor({api,el,pill,toast,cleanError,profileEditor}) {
     status.classList.toggle('error',error);
     status.textContent=message;
   };
+  const labels={
+    'max-context':'上下文长度',kv:'KV 缓存精度',spec:'投机解码窗口','max-running':'最大并发请求数',
+    'kv-pool':'共享 KV 池','kv-resident':'常驻 KV 容量',prefill:'预填充块大小','vram-reserve-mib':'显存预留 MiB',
+    'ple-io':'PLE 权重读取','conversation-cache-mib':'会话缓存 MiB','conversation-cache-slots':'会话缓存槽位',
+    'conversation-cache-prefault-mib':'会话缓存预加载 MiB','checkpoint-pool-mib':'检查点池 MiB',terse:'简洁模式'
+  };
+  const locks=new Map();
+  function renderLocks(){
+    const id=target.value,p=state.settings.profile,local=p.models[id]||{};
+    if(!locks.has(id))locks.set(id,new Set(['max-context','kv']));
+    const selected=locks.get(id),keys=state.tuneKeys?.[id]||[];
+    const box=get('options');
+    box.replaceChildren(...Object.keys(labels).filter(key=>keys.includes(key)).map(key=>{
+      const label=el('label'),check=el('input'),name=el('span');
+      check.type='checkbox';check.value=key;check.checked=selected.has(key);
+      check.onchange=()=>{
+        if(check.checked)selected.add(key);else selected.delete(key);
+        reset(false);
+      };
+      name.append(el('strong','',labels[key]),el('code','',key));
+      const v=local[key]??p.engine[key];
+      const source=local[key]!=null?'模型':'全局';
+      label.append(check,name,el('small','',v==null?'引擎默认':source+' · '+String(v)));
+      return label;
+    }));
+    if(!keys.length)box.append(el('small','',id?'暂无可调参数':'请先选择目标模型'));
+  }
   function refresh() {
     const s=state.service;
+    const options=[...get('options').querySelectorAll('input')];
+    const count=options.filter(input=>input.checked).length;
+    for(const input of options)input.disabled=!!busy;
+    get('count').textContent='已锁定 '+count+' / '+options.length;
+    get('selected').textContent=options.filter(input=>input.checked).map(input=>input.value).join(' · ')||'未锁定可调参数';
     target.disabled=!!busy;
     goal.disabled=!!busy;
     for(const preset of get('presets').children) preset.disabled=!!busy;
@@ -20,7 +52,7 @@ function createTuningEditor({api,el,pill,toast,cleanError,profileEditor}) {
       get('generate-label').dataset.label=label;
       get('generate-label').textContent=label;
     }
-    get('generate').disabled=!!busy || s.phase!=='running' || !s.modern || !target.value || !goal.value.trim() || s.restarting;
+    get('generate').disabled=!!busy || count===options.length || s.phase!=='running' || !s.modern || !target.value || !goal.value.trim() || s.restarting;
     get('apply').hidden=!proposal;
     get('apply').disabled=!!busy || !proposal?.valid || s.restarting || s.phase!=='running';
     const undo=state.settings.tuningUndo;
@@ -70,7 +102,7 @@ function createTuningEditor({api,el,pill,toast,cleanError,profileEditor}) {
     state=next;
     const {settings,service,hardware}=state;
     const ids=service.modelIds || [];
-    const key=JSON.stringify([settings.activeTag,settings.profile,settings.selectedModel,service.instance,service.testAlias,ids]);
+    const key=JSON.stringify([settings.activeTag,settings.profile,settings.selectedModel,service.instance,service.testAlias,ids,state.tuneKeys]);
     if(stamp!==key) {
       stamp=key;
       const options=settings.models.filter(m=>ids.includes(m.id));
@@ -81,6 +113,7 @@ function createTuningEditor({api,el,pill,toast,cleanError,profileEditor}) {
         target.prepend(new Option('请选择要调参的模型',''));
         target.value='';
       }
+      renderLocks();
       reset(false);
     }
     get('engine').textContent=[settings.activeTag,service.testAlias && '推理模型 · '+service.testAlias].filter(Boolean).join('   /   ');
@@ -91,7 +124,7 @@ function createTuningEditor({api,el,pill,toast,cleanError,profileEditor}) {
     refresh();
   }
   api['on:tuning-step'](message=>{if(busy==='generate') show(message+'…');});
-  target.onchange=()=>reset(false);
+  target.onchange=()=>{renderLocks();reset(false);};
   goal.oninput=refresh;
   get('reset').onclick=()=>reset(true);
   get('presets').onclick=e=>{
@@ -106,7 +139,7 @@ function createTuningEditor({api,el,pill,toast,cleanError,profileEditor}) {
     reset(false);
     busy='generate'; refresh();show('正在准备调参…');
     try {
-      const value=await api['tuning:generate']({goal:goal.value,id:target.value,follow});
+      const value=await api['tuning:generate']({goal:goal.value,id:target.value,follow,locked:[...document.querySelectorAll('#tune-locks input:checked')].map(e=>e.value)});
       if(sequence!==run || requested!==stamp) return;
       proposal=value;
       render(value);

@@ -139,7 +139,7 @@ async function compareSchema(scan, root, previous) {
   if (old) {
     const delta = [];
     for (const key of new Set([...Object.keys(current),...Object.keys(old)])) {
-      if (!old[key] || !current[key]) delta.push({key,kind:old[key]?'已移除':'新增'});
+      if (!old[key] || !current[key]) delta.push({key,kind:old[key]?'已移除':'新增',before:old[key]?.range||old[key]?.type,after:current[key]?.range||current[key]?.type});
       else for (const [field,kind] of Object.entries({scope:'范围',type:'类型',options:'选项',range:'可选值',defaultValue:'默认值'})) {
         if (JSON.stringify(old[key][field])!==JSON.stringify(current[key][field]))
           delta.push({key,kind,before:old[key][field],after:current[key][field]});

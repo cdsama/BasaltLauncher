@@ -140,7 +140,7 @@ async function inspect({root,config,custom,base,folder,dir,action,index=0,reclai
     }
     return { ...result, skipped, args };
   }
-  if (!custom) await engine.preparePython(root,base,AbortSignal.timeout(900000),log);
+  if (!custom) await engine.preparePython(root,base,signal?AbortSignal.any([signal,AbortSignal.timeout(900000)]):AbortSignal.timeout(900000),log);
   const file = join(dir,'check-'+randomUUID()+'.json');
   const args = action === 'doctor' ? ['doctor',...(config ? ['--config',file] : []),...(folder ? ['--models-dir',folder] : [])] : ['config','check',file];
   try {
@@ -148,12 +148,14 @@ async function inspect({root,config,custom,base,folder,dir,action,index=0,reclai
     return await run([...args,'--json',...(custom ? ['--python',custom] : [])]);
   } finally { await rm(file,{force:true}); }
 }
-async function prometheus(runtime) {
+async function prometheus(runtime,onSample) {
   const r = await fetch(runtime.url+'/metrics?format=prometheus',{redirect:'error', headers:runtime.apiHeaders,
     signal:AbortSignal.any([runtime.controller.signal,AbortSignal.timeout(4000)])});
   if (!r.ok) return null;
   const totals = {};
-  for (const line of (await r.text()).split('\n')) {
+  const text=await r.text();
+  onSample?.(text);
+  for (const line of text.split('\n')) {
     const hit = /^basalt_(kv_cache_used_tokens|kv_cache_capacity_tokens|request_slots|requests_running|conversation_cache_locked_bytes|conversation_cache_lock_skipped_bytes_total|conversation_parking_decisions_total|kv_refused_total|request_queue_time_seconds_sum|request_queue_time_seconds_count)(?:\{.*\})?\s+([\d.eE+-]+)/.exec(line);
     if (hit && Number.isFinite(+hit[2])) totals[hit[1]] = (totals[hit[1]] || 0) + Number(hit[2]);
   }

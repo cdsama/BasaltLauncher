@@ -1,49 +1,115 @@
-# Basalt Launcher
+<p align="center">
+  <img src="src/ui/assets/basalt-mark.png" width="76" alt="">
+</p>
+<h1 align="center">Basalt Launcher</h1>
 
-[简体中文](README.md) · [Download for Windows x64](https://github.com/cdsama/BasaltLauncher/releases/latest) · [Changelog](CHANGELOG.md)
+<p align="center">A Windows desktop app for managing Basalt installations, models, launch settings and tests.</p>
 
-Basalt Launcher is a desktop app for the Basalt local inference engine. Install prebuilt engine releases, download models from Hugging Face, adjust launch settings, and test the running model from the same interface. The app supports English, Simplified Chinese, and Japanese. [Basalt engine](https://github.com/jesdga95/basalt)
+<p align="center">
+  <a href="https://github.com/cdsama/BasaltLauncher/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/cdsama/BasaltLauncher?label=release&amp;color=218566"></a>
+  <a href="https://github.com/cdsama/BasaltLauncher/releases"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-2563eb"></a>
+  <a href="https://github.com/cdsama/BasaltLauncher/actions/workflows/check.yml"><img alt="Check workflow" src="https://github.com/cdsama/BasaltLauncher/actions/workflows/check.yml/badge.svg"></a>
+  <a href="https://github.com/cdsama/BasaltLauncher/releases"><img alt="GitHub downloads" src="https://img.shields.io/github/downloads/cdsama/BasaltLauncher/total?color=5865b1"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-526279"></a>
+</p>
 
-![Basalt Launcher dashboard showing the local service, engine and model status, GPU memory, and runtime log](docs/screenshots/dashboard.png)
+<p align="center">
+  <a href="https://github.com/cdsama/BasaltLauncher/releases/latest"><strong>Download for Windows x64</strong></a> ·
+  <a href="README.md">简体中文</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/cdsama/BasaltLauncher/issues">Report an issue</a>
+</p>
 
-The screenshots use sample settings, logs, and metrics. [Launch configuration and model test screenshots](README.md#启动配置)
+![Launcher dashboard with the active model, GPU memory use and adapter bindings](docs/screenshots/dashboard.png)
+
+> Screenshots show the Chinese interface in Launcher v0.1.58. Models, conversations and measurements are illustrative. They are not benchmark results.
+
+[Quick start](#quick-start) · [Models](#models-and-downloads) · [Settings](#launch-settings) · [Chat](#model-testing) · [Benchmarks](#benchmarks-and-tuning) · [Updates](#updates-and-desktop-settings) · [Development](#development)
 
 ## Quick start
 
-1. Download the Windows x64 ZIP, extract the full archive, and run `BasaltLauncher.exe`. [Latest release](https://github.com/cdsama/BasaltLauncher/releases/latest)
-2. Open **Engine releases** and install an engine release. The official Windows build requires a compatible NVIDIA Blackwell GPU, CUDA 13 runtime libraries, and Python 3.12+. Basalt 0.8.0 uses uv with the bundled lockfile. The launcher attempts to install uv via Python if missing. Older engines still use pip and requirements.txt. Launch settings include diagnostics, GPU planning and configuration snapshots. A separate web-port serves the dashboard while inference stays on the API port. [Basalt platform requirements](https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives)
-3. Download a `.basalt` model from **Hugging Face**, or import a local model into the model library and select it.
-4. Start the service from the dashboard. The default address is `127.0.0.1:8080`. Once the service is ready, open **Service status**, **API**, or **Model test**.
+1. Download the [Windows x64 ZIP](https://github.com/cdsama/BasaltLauncher/releases/latest), extract it into a writable directory and run `BasaltLauncher.exe`. Choose English, Simplified Chinese or Japanese in Settings.
+2. Open **Engine releases** and install a version. The launcher downloads prebuilt release archives. Check [upstream platform requirements](https://github.com/jesdga95/basalt/blob/main/docs/platforms.md#release-archives) before installing.
+3. Import a local `.basalt` file in the model library or download one from Hugging Face. Select it as the primary model.
+4. Start the service from the dashboard. The first launch may take longer while dependencies are prepared. Follow the log, then open **Model test** and send a message.
 
-Launch settings support per-model overrides and show where each value comes from. Model Test supports multiple chats, attachments, workspace tools, and streaming performance metrics. The engine documentation is searchable inside the app.
+To connect another app, open the connection and diagnostics panel on the dashboard. Copy the current address and model name, or use the generated Python, Node.js, PowerShell or cURL example. The examples read the API key from an environment variable.
 
-## Basalt 0.11
+## Models and downloads
 
-After generating the engine configuration, the launcher checks for external edits every five seconds and before overwriting it. Review changes from the web console under Launch settings. Importing replaces your draft. Both choices back up the original file. Comments move to the top when the file is regenerated. Restart the service to apply changes.
+| Task | In the launcher |
+| --- | --- |
+| Find a model | Search Hugging Face by keyword or `owner/repository`. Inspect files and sizes before downloading. |
+| Track a download | Pause or resume transfers and compare current speed, average speed, elapsed time and estimated time remaining. |
+| Convert a model | Import source files or select download and convert. The launcher lists required inputs, fetches conversion scripts and fills out the command options. Keep room for both source and output files. |
+| Inspect a model | Check file size, shards and named sections. Header checks do not verify the full contents of the weights. |
+| Manage adapters | Register a local file or PEFT directory, select the base model, assign an alias and edit weights. Removing a registration leaves files on disk. |
 
-Launch settings compare the selected release with an older installed engine when both provide schemas. GPU planning reports available physical memory and remaining commit separately on Windows. Model testing reads effort tiers, supported inputs and timing data from the running server.
+<details>
+<summary>View adapter management</summary>
 
-## AI tuning assistant
+![Adapter editor with a base model, alias, local file and weight controls](docs/screenshots/adapters.png)
 
-When the service is reachable, open the assistant under Dashboard. With a model loaded on Basalt 0.8.0 or newer, choose the target model and describe a goal. The local Harness session has no file, command or web tools. Review the proposed model overrides, configuration check and GPU plans before confirming a restart. The planner uses currently available memory. Undo the last tuning from Launch settings even if the service fails to start.
+</details>
 
-## Session storage and queues
+## Launch settings
+
+Choose **Global** to select primary and additional models and edit shared settings. Select a specific model to edit its overrides. Each field shows where its value comes from. Clicking a saved value from another model copies it into the current draft without switching scope.
+
+![Launch settings showing a per-model override and inherited values](docs/screenshots/launch-configuration.png)
+
+- Search by parameter name or description, filter by scope and show only modified values. Jump to the matching documentation, search with regular expressions, translate a document or ask the loaded model to explain a selection.
+- Save a draft as a named preset. Loading a preset keeps the current engine version. Preview the command and JSON before saving or restarting.
+- Compare two installed versions when both provide configuration schemas. Rescan to discover new options. Review external edits before overwriting the generated configuration, or restore a snapshot.
+
+## Model testing
+
+Switch models and sessions, attach files, set a session prompt and inspect timing metrics below each reply. Search messages, regenerate a reply, branch into another conversation or export Markdown.
+
+![Chat sessions with per-message timings, tools and permissions](docs/screenshots/model-test.png)
+
+Choose a workspace and enable only the tools you need. The trace view shows requests, responses, tool arguments and results. For direct API testing, select an endpoint, edit parameters and inspect the generated JSON, headers and streamed response.
+
+<details>
+<summary>Session storage, queues and privacy</summary>
 
 Each session has a separate queue. Switching sessions keeps the running request alive. Only the selected session continues automatically when its model matches. Resume other queues manually. Queued messages and attachment paths survive a restart in a paused state. Drafts stay in memory.
 
 History loads 30 turns at a time. Model context limits still apply. On first upgrade, the launcher migrates conversations and traces to `test-sessions.json.d/` and keeps the original `test-sessions.json` as a separate backup. Settings lets you remove that backup, manage trace retention, and choose whether to save new traces and reasoning. Trace data may include file contents.
 
-## Updates
+</details>
 
-Click the version number in the lower-left corner to download a GitHub release or select an offline ZIP. Both paths preview the verified version and release notes before installing. The project repository and close-to-tray behavior are configurable in Settings.
+## Benchmarks and tuning
 
-Under **Settings → Startup behavior**, you can open the portable launcher at Windows sign-in and start the service with its saved configuration when the launcher opens. Both options default to off.
+In **Model test → Performance test**, fix the prompt, output limit and concurrency. Set warm-up and measured rounds. Warm-up rounds are excluded from the statistics. Run once per preset, then select two records to compare the settings and results. Re-enter custom prompts and images when reusing a test.
 
-To migrate from v0.1.24 or earlier, quit the old app and extract the new archive into a fresh directory. The new launcher can use your existing data.
+![Benchmark settings and comparison history](docs/screenshots/benchmark.png)
+
+The dashboard monitor samples every five seconds. Inspect throughput, memory, GPU activity and request slots over 15 minutes or one hour. Export up to 30 days of observed usage by model. Missing metrics appear as dashes.
+
+![Performance monitor with time series and active request slots](docs/screenshots/monitor.png)
+
+| Goal | Tool | What happens |
+| --- | --- | --- |
+| Get suggestions | Dashboard → AI tuning assistant | Choose a model, lock parameters and describe a goal. Review the proposed changes, configuration check and memory plan before confirming a restart. The launcher attempts rollback if the verification request fails. |
+| Compare candidate values | Model test → Performance test → Automatic tuning | Test up to 24 combinations, rank results and save a preferred configuration. Resume unfinished runs with the same settings. |
+
+> **Run automatic tuning when the service is idle.** After confirmation, the launcher stops the managed service and interrupts active requests. It attempts to restore the previous configuration when testing finishes or is cancelled. Generating an AI proposal alone does not restart the service.
+
+![AI tuning proposal with locked parameters and a memory plan](docs/screenshots/tuning.png)
+
+## Updates and desktop settings
+
+- Click the version in the bottom-left corner to download a launcher release or drop in an offline ZIP. Review the version and changes before confirming. Installation stops the service and reopens the launcher.
+- Manage engine versions separately. Install from a release link, HTTPS mirror, archive or extracted folder. Switching versions while serving requires confirmation and interrupts active requests.
+- Configure a proxy and test connectivity to GitHub and Hugging Face. Use a saved read-only token or `HF_TOKEN` for restricted repositories.
+- Windows sign-in startup and automatic service startup are independent and off by default. Closing the window can prompt, exit or minimize to the tray.
+
+For upgrades from v0.1.24 or earlier, quit the old launcher and extract the new archive to a fresh directory. Forks can change the update repository in Settings or set the default in `package.json` under `repository.url`.
 
 ## Development
 
-Use Node.js 22.12 or later.
+Use Node.js 22.12 or later. Set `BASALT_LAUNCHER_DATA` to a separate directory to isolate development data. Windows packaging uses the .NET Framework 4.x C# compiler.
 
 ```sh
 npm ci
