@@ -652,6 +652,32 @@ function taskButton(entry, command, id) {
   return null;
 }
 
+function transferAmount(entry) {
+  const amount = entry.bytes ? bytes(entry.bytes) : '0 B';
+  if (!entry.total) return entry.bytes ? amount : '';
+  return amount + ' / ' + bytes(entry.total) + ' · ' + (Math.min(1, entry.bytes / entry.total) * 100).toFixed(1) + '%';
+}
+
+function transferProgress(entry) {
+  const progress = el('progress');
+  progress.setAttribute('aria-label', entry.label + ' 下载进度');
+  if (entry.total) {
+    progress.max = entry.total;
+    progress.value = entry.bytes;
+  }
+  return progress;
+}
+
+function showEngineProgress(box, task) {
+  box.hidden = !task || task.phase === 'done';
+  if (box.hidden) return;
+  const header = el('div','release-download-heading');
+  header.append(pill(taskPhases[task.phase], task.phase === 'error' ? 'red' : ''), el('span','',transferAmount(task)));
+  box.replaceChildren(header, transferProgress(task));
+  if (task.phase === 'downloading' || task.metrics?.elapsedMs > 0) box.append(transferMetrics(task));
+  if (task.error) box.append(el('p','error',task.error));
+}
+
 function renderReleases() {
   const { releases, latest, newer, updateStatus, settings, hardware } = state;
   const summary = el('div', 'release-summary');
@@ -666,18 +692,32 @@ function renderReleases() {
   if (latest) summary.append(pill(newer ? settings.activeTag ? '有可用更新' : '可安装' : '已是最新', 'green'));
   $('release-summary').replaceChildren(summary);
   $('check-button').disabled = updateStatus.checking;
-  const all = [...releases, ...settings.installed.filter(tag => !releases.some(item => item.tag === tag)).map(tag => ({ tag }))];
+  const tasks = new Map(state.transfers.filter(t => t.kind === 'release' && t.tag && t.phase !== 'done').map(t => [t.tag,t]));
+  const all = [...releases];
+  for (const tag of new Set([...settings.installed, ...tasks.keys()])) {
+    if (!all.some(item => item.tag === tag)) all.push({ tag, name: tasks.get(tag)?.label });
+  }
   const list = $('release-list');
   if (!all.length) {
     list.replaceChildren(empty('package', updateStatus.checking ? '正在查询发行版本' : '暂无发行版本', updateStatus.error || '通过 GitHub Releases 获取当前平台的发行包。'));
     return;
   }
   const entries = [];
+  const existing = new Map([...list.children].map(node => [node.dataset.tag, node]));
   for (const item of all) {
     const current = item.tag === settings.activeTag;
     const installed = settings.installed.includes(item.tag);
-    const task = state.transfers.find(entry => entry.id === 'release:' + item.tag);
-    const controls = [];
+    const task = tasks.get(item.tag);
+    const signature = JSON.stringify([item, current, installed, settings.activeTag, settings.engineRoots[item.tag],
+      state.service.active, state.service.tag, state.service.restarting, state.service.phase, state.removingEngines,
+      item === latest, newer, task?.phase, settings.locale]);
+    const prior = existing.get(item.tag);
+    if (prior?.renderKey === signature) {
+      showEngineProgress(prior.lastElementChild, task);
+      entries.push(prior);
+      continue;
+    }
+    const controls = [action('发行说明', 'release:page', item.tag, { kind:'ghost', icon:'arrow-square-out' })];
     if (current) controls.push(pill('当前版本', 'green'));
     else if (installed) {
       if(state.settings.activeTag){
@@ -696,17 +736,19 @@ function renderReleases() {
       action(newer && item === latest && settings.activeTag ? '安装更新' : '安装', 'release:install', item.tag, {
         icon: 'download-simple', kind: item === latest ? 'primary' : 'secondary', disabled: !item.sha256
       }));
-    const meta = [settings.engineRoots[item.tag], item.name, item.size ? bytes(item.size) : item.sizeLabel, item.published ? new Date(item.published).toLocaleDateString('zh-CN') : null, task?.error || (task && task.phase !== 'done' ? taskPhases[task.phase] : null)].filter(Boolean).join(' · ');
+    const meta = [settings.engineRoots[item.tag], item.name, item.size ? bytes(item.size) : item.sizeLabel, item.published ? new Date(item.published).toLocaleDateString('zh-CN') : null].filter(Boolean).join(' · ');
     const entry = el('div', 'release-entry');
     entry.append(row({ name: item.tag, description: meta, glyph: 'package', children: controls }));
-    if (item.notes) {
-      const details = el('details', 'release-notes');
-      details.append(el('summary', '', '发行说明'), el('pre', '', item.notes));
-      entry.append(details);
-    }
+    entry.dataset.tag = item.tag;
+    entry.renderKey = signature;
+    const progress = el('div', 'release-download');
+    showEngineProgress(progress, task);
+    entry.append(progress);
     entries.push(entry);
   }
-  list.replaceChildren(...entries);
+  if (list.children.length !== entries.length || entries.some((entry,i) => list.children[i] !== entry)) {
+    list.replaceChildren(...entries);
+  }
 }
 
 function renderMarket() {
@@ -811,16 +853,7 @@ function renderTransfers() {
     const retry = entry.kind === 'local' && ['error','paused'].includes(entry.phase) ? route('重新配置','models') : needsSource ? route('查找模型', 'market', 'secondary', 'magnifying-glass')
       : taskButton(entry, entry.kind === 'release' ? 'release:install' : entry.kind==='adapter'?'adapter:download':'market:download', entry.tag || entry.id);
     const label = taskPhases[entry.phase];
-    const amount = entry.bytes ? bytes(entry.bytes) : '0 B';
-    const details = entry.error || (entry.total
-      ? amount + ' / ' + bytes(entry.total) + ' · ' + (Math.min(1, entry.bytes / entry.total) * 100).toFixed(1) + '%'
-      : entry.bytes ? amount : '');
-    const progress = el('progress');
-    progress.setAttribute('aria-label', entry.label + ' 下载进度');
-    if (entry.total) {
-      progress.max = entry.total;
-      progress.value = entry.bytes;
-    }
+    const details = entry.error || transferAmount(entry);
     const element = row({
       name: entry.label,
       description: [details, needsSource ? '在原仓库里选择同一文件即可续传旧版留下的下载分片。' : ''].filter(Boolean).join(' · '),
@@ -829,7 +862,7 @@ function renderTransfers() {
       extra: 'transfer-row'
     });
     const text = element.querySelector('.row-text');
-    if (entry.phase !== 'done') text.append(progress);
+    if (entry.phase !== 'done') text.append(transferProgress(entry));
     if (entry.phase === 'downloading' || entry.metrics.elapsedMs > 0) text.append(transferMetrics(entry));
     return element;
   }) : [empty('download-simple', '没有下载任务', '引擎和模型的下载进度会显示在这里。')]));

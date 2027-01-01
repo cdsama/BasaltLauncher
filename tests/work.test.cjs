@@ -1,6 +1,13 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const bench=require('../src/benchmark.cjs');
+test('engine notes link to the exact upstream release without relying on the API body',()=>{
+  const {releasePageUrl}=require('../src/catalog.cjs');
+  const root='https://github.com/jesdga95/basalt/releases';
+  assert.equal(releasePageUrl(),root);
+  for(const tag of ['v0.12.0','0.12.0'])assert.equal(releasePageUrl(tag),root+'/tag/v0.12.0');
+  for(const tag of ['','latest','../tags','https://example.com','v1.2.3?x=1'])assert.throws(()=>releasePageUrl(tag));
+});
 test('tuning lock list follows model, engine version and detected unavailable flags',()=>{
   const {tunableKeys}=require('../src/tuning.cjs');
   const model='Qwen4-35B-A3B';

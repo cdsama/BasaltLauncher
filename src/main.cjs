@@ -1838,7 +1838,7 @@ function bindHandlers() {
     'release:install': tag => installRelease(tag),
     'release:activate': tag => activate(tag),
     'release:remove': removeEngine,
-    'release:page': () => shell.openExternal('https://github.com/jesdga95/basalt/releases'),
+    'release:page': tag => shell.openExternal(catalog.releasePageUrl(tag)),
     'release:current-folder': async () => {
       if (!settings.activeTag) throw new Error('请先启用引擎。');
       const error = await shell.openPath(engineRoot(settings.activeTag));

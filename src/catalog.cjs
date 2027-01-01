@@ -13,6 +13,13 @@ function versionParts(tag) {
   return /^v?(\d+)\.(\d+)\.(\d+)$/.exec(tag)?.slice(1).map(Number);
 }
 
+function releasePageUrl(tag) {
+  const base = 'https://github.com/jesdga95/basalt/releases';
+  if (tag == null) return base;
+  if (typeof tag !== 'string' || !versionParts(tag)) throw new Error('引擎版本号无效。');
+  return base + '/tag/' + (tag.startsWith('v') ? tag : 'v' + tag);
+}
+
 function compareVersions(a, b) {
   const first = versionParts(a) ?? [0, 0, 0];
   const second = versionParts(b) ?? [0, 0, 0];
@@ -65,7 +72,7 @@ function parseReleases(entries, target = TARGETS[process.platform + '-' + proces
     return [{
       ...location, size: asset.size || 0,
       sha256: /^sha256:([a-f\d]{64})$/i.exec(asset.digest)?.[1]?.toLowerCase() ?? '',
-      notes: String(release.body ?? ''), published: release.published_at
+      published: release.published_at
     }];
   }).sort((a, b) => compareVersions(b.tag, a.tag));
 }
@@ -146,7 +153,7 @@ async function releaseFromPage(request, tag) {
   if (compareVersions(tag,'v0.8.0')>=0) {
     try {
       const {size,sha256} = await require('./engine-tools.cjs').signedAsset(request,tag);
-      return {...releaseAssetLocation(tag),size,sha256,notes:''};
+      return {...releaseAssetLocation(tag),size,sha256};
     } catch (err) {
       // Installation independently enforces the official signature.
       const asset = await expandedAsset(request,tag).catch(()=>null);
@@ -165,7 +172,7 @@ async function expandedAsset(request, tag) {
   const sha256 = row && /sha256:([a-f\d]{64})/i.exec(row)?.[1]?.toLowerCase();
   if (!sha256) return null;
   const sizeLabel = />([\d.]+)\s*(KB|MB|GB)<\/span>/i.exec(row)?.[0].slice(1, -7);
-  return { ...location, sha256, size: 0, sizeLabel, notes: '', published: /<relative-time datetime="([^"]+)"/.exec(row)?.[1] };
+  return { ...location, sha256, size: 0, sizeLabel, published: /<relative-time datetime="([^"]+)"/.exec(row)?.[1] };
 }
 
 function validRepo(repo) {
@@ -244,6 +251,6 @@ async function getModelFiles(request, repo, token, adapters=false) {
 }
 
 module.exports = {
-  TARGETS, compareVersions, parseReleases, getReleases, getRelease, releaseAssetLocation,
+  TARGETS, releasePageUrl, compareVersions, parseReleases, getReleases, getRelease, releaseAssetLocation,
   archiveLocation, releaseSource, searchModels, getModelFiles, modelAssetLocation, hfHeaders
 };
