@@ -105,6 +105,7 @@ let hardware = { gpus: [], python: null, platform: process.platform + '-' + proc
 let service = { phase: 'stopped', detail: '', url: '', tag: '', modelId: '', load: null, reachable: false };
 let logs = '';
 const transfers = new Map();
+const cancellingDownloads = new Map();
 const remoteFiles = new Map();
 const documentedByRelease = new Map();
 const request = (url, options) => remoteSession.fetch(url, options);
@@ -177,7 +178,7 @@ function snapshot() {
     },
     transferError,
     transfers: [...transfers.values()].map(({ controller, promise, asset, destination, ...visible }) => ({
-      ...visible, needsSource: visible.kind === 'model' && !asset
+      ...visible, cancelling: cancellingDownloads.has(visible.id), needsSource: visible.kind === 'model' && !asset
     }))
   };
 }
@@ -677,7 +678,46 @@ async function removeEngine(tag) {
   }
 }
 
+async function cancelEngineDownload(id) {
+  const task = transfers.get(id);
+  if (!task || task.kind !== 'release' || cancellingDownloads.has(id)) return;
+  const asset = catalog.releaseAssetLocation(task.tag);
+  if (!asset || id !== 'release:' + task.tag || task.destination !== join(downloadsDir, asset.name))
+    throw Error('引擎下载路径无效');
+  const canCancel = () => !closing && transfers.get(id) === task &&
+    ['queued','downloading','verifying','paused','error'].includes(task.phase);
+  if (!canCancel()) return;
+  const { response } = await dialog.showMessageBox(window, {
+    type: 'question', buttons: ['返回', '取消下载'], defaultId: 0, cancelId: 0, noLink: true,
+    message: '取消 Basalt ' + task.tag + ' 的下载？',
+    detail: '将移除任务并删除未完成的下载文件。若要保留进度，请选择暂停。'
+  });
+  if (response !== 1 || cancellingDownloads.has(id)) return;
+  if (!canCancel()) throw Error('任务状态已变化，未取消下载。');
+  const cleanup = async () => {
+    task.controller?.abort();
+    await task.promise;
+    if (!['paused','error'].includes(task.phase) || transfers.get(id) !== task) return;
+    await rm(task.destination + '.part', { force: true });
+    transfers.delete(id);
+    try { await saveDownloads(); }
+    catch (error) {
+      task.phase = 'error';
+      task.error = '已清理下载分片，但保存任务列表失败，请重新取消。';
+      task.bytes = 0;
+      transfers.set(id, task);
+      throw error;
+    }
+  };
+  const job = Promise.resolve().then(cleanup);
+  cancellingDownloads.set(id, job);
+  publish();
+  try { await job; }
+  finally { cancellingDownloads.delete(id); publish(); }
+}
+
 function startTransfer({ id, label, kind, tag, asset, destination, action }) {
+  if (cancellingDownloads.has(id)) throw Error('正在取消下载');
   const previous = transfers.get(id);
   if (previous?.promise) return;
   if (closing) throw new Error('应用即将退出。');
@@ -731,6 +771,7 @@ async function recordEngine(tag, manual = false) {
 async function installRelease(tag, source) {
   const id = 'release:' + tag;
   const task = transfers.get(id);
+  if (cancellingDownloads.has(id)) throw Error('正在取消下载');
   if (removingEngines.has(tag)) throw new Error('该版本正在移除。');
   if (settings.installed.includes(tag)) return activate(tag);
   if (source && task?.promise) throw new Error('这个版本已经在下载。');
@@ -746,18 +787,21 @@ async function installRelease(tag, source) {
     async action(signal, progress) {
       const destination = join(versionsDir, tag);
       if (!await engine.executableIn(destination)) {
+        signal.throwIfAborted();
         let asset = item;
         if (tools8.modern(tag)) {
-          const signed = await tools8.signedAsset(request,tag);
+          const signed = await tools8.signedAsset(request,tag,signal);
           if (item.sha256 && item.sha256.toLowerCase() !== signed.sha256) throw new Error('发行包与官方签名不匹配。');
           asset = { ...item, size:signed.size, sha256:signed.sha256 };
           log('官方清单签名已验证 · CUDA ' + signed.cuda_version + ' · 最低驱动 ' + signed.minDriver + '\n');
         }
         await download(requestAsset, asset, archive, { signal, progress });
         const size = (await stat(archive)).size;
+        signal.throwIfAborted();
         progress('installing', size, size);
         await engine.extractRelease(archive, destination, signal, log);
       }
+      signal.throwIfAborted();
       delete settings.engineRoots[tag];
       documentedByRelease.delete(tag);
       await recordEngine(tag, Boolean(source));
@@ -1953,10 +1997,11 @@ function bindHandlers() {
     'market:download': id => downloadModel(id),
     'market:source-only': id => downloadModel(id, false, true),
     'market:token': setHfToken,
+    'transfer:cancel-release': cancelEngineDownload,
     'transfer:pause': id => transfers.get(id)?.controller?.abort(),
     'transfer:clear': async () => {
       for (const [id, entry] of transfers) {
-        if (!entry.controller && ['done', 'error'].includes(entry.phase)) transfers.delete(id);
+        if (!entry.controller && !cancellingDownloads.has(id) && ['done', 'error'].includes(entry.phase)) transfers.delete(id);
       }
       await saveDownloads();
       publish();
@@ -2251,7 +2296,7 @@ else {
       return transfer.promise;
     });
     manualEngineJob?.controller.abort();
-    void Promise.allSettled([stopService(), conversion.shutdown(), ...jobs, manualEngineJob?.promise, credentialWrites, writes, updater.shutdown()]).finally(() => app.quit());
+    void Promise.allSettled([stopService(), conversion.shutdown(), ...jobs, ...cancellingDownloads.values(), manualEngineJob?.promise, credentialWrites, writes, updater.shutdown()]).finally(() => app.quit());
   });
   app.on('will-quit', windowClose.destroy);
 }

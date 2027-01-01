@@ -4,7 +4,7 @@ const actions = [
   'model:details','adapter:manage','release:diff','monitor:abort','service:diagnosis','profiles:manage','network:check','adapter:local','service:recover','adapter:pick','adapter:search','adapter:files','adapter:download','monitor:read','benchmark:auto','benchmark:rank','benchmark:delete','benchmark:run','benchmark:history','benchmark:cancel','snapshot', 'clipboard:write', 'release:check', 'release:install', 'release:activate', 'release:remove', 'release:page', 'release:folder', 'release:current-folder',
   'release:link', 'release:choose', 'release:import',
   'model:source', 'model:convert', 'model:resplit', 'model:discard', 'model:converter-download', 'model:converter-status', 'model:converter-files', 'model:import', 'model:select', 'model:remove', 'model:folder',
-  'market:search', 'market:files', 'market:download', 'market:source-only', 'market:token', 'transfer:pause', 'transfer:clear',
+  'market:search', 'market:files', 'market:download', 'market:source-only', 'market:token', 'transfer:cancel-release', 'transfer:pause', 'transfer:clear',
   'tuning:generate', 'tuning:apply', 'tuning:cancel', 'tuning:rollback',
   'profile:inspect', 'profile:history', 'profile:catalog', 'profile:scan', 'profile:preview', 'profile:external', 'profile:directory', 'profile:import', 'profile:api-key', 'profile:save',
   'docs:catalog', 'docs:page', 'docs:image', 'docs:search', 'docs:assist', 'docs:cancel', 'docs:open-link',

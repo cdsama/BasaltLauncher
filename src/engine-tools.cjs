@@ -80,9 +80,11 @@ function verifyManifest(bytes, signature, tag) {
   if (manifest.tag !== tag || !item || !/^[a-f0-9]{64}$/.test(item.sha256)) throw new Error('官方清单没有匹配的发行包。');
   return { ...item, minDriver: manifest.min_driver };
 }
-async function signedAsset(request,tag) {
+async function signedAsset(request,tag,signal) {
   const base = new URL('release.json',catalog.releaseAssetLocation(tag).url).href;
-  const responses = await Promise.all(['','.minisig'].map(s => request(base+s,{signal:AbortSignal.timeout(30000)})));
+  const timeout=AbortSignal.timeout(30000);
+  const requestSignal=signal ? AbortSignal.any([signal,timeout]) : timeout;
+  const responses = await Promise.all(['','.minisig'].map(s => request(base+s,{signal:requestSignal})));
   if (!responses.every(r=>r.ok)) throw new Error('无法获取官方签名清单，请检查网络和代理。');
   return verifyManifest(Buffer.from(await responses[0].arrayBuffer()),await responses[1].text(),tag);
 }

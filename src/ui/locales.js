@@ -518,6 +518,7 @@ Python 路径|Python path|Python のパス
 下载更新|Download update|更新をダウンロード
 更新包下载进度|Update download progress|更新ダウンロードの進捗
 取消下载|Cancel download|ダウンロードをキャンセル
+正在取消下载|Canceling download|ダウンロードをキャンセル中
 正在查询 GitHub Releases…|Checking GitHub Releases…|GitHub Releases を確認しています…
 项目暂未发布公开版本。|There are no public releases yet.|公開リリースはまだありません。
 已是最新版本。|You are on the latest version.|最新バージョンです。

@@ -644,7 +644,13 @@ function renderModels() {
   }));
 }
 
+function engineCancelButtons(task) {
+  if (task?.kind !== 'release' || task.cancelling || ['done','installing'].includes(task.phase)) return [];
+  return [action('取消下载','transfer:cancel-release',task.id,{kind:'ghost',icon:'x'})];
+}
+
 function taskButton(entry, command, id) {
+  if (entry?.cancelling) return action('正在取消下载','transfer:cancel-release',entry.id,{disabled:true});
   if (entry?.phase === 'paused' || entry?.phase === 'error') {
     return action(entry.phase === 'paused' ? '继续下载' : '重试', command, id, { kind: 'primary', icon: 'download-simple' });
   }
@@ -710,7 +716,7 @@ function renderReleases() {
     const task = tasks.get(item.tag);
     const signature = JSON.stringify([item, current, installed, settings.activeTag, settings.engineRoots[item.tag],
       state.service.active, state.service.tag, state.service.restarting, state.service.phase, state.removingEngines,
-      item === latest, newer, task?.phase, settings.locale]);
+      item === latest, newer, task?.phase, task?.cancelling, settings.locale]);
     const prior = existing.get(item.tag);
     if (prior?.renderKey === signature) {
       showEngineProgress(prior.lastElementChild, task);
@@ -736,6 +742,7 @@ function renderReleases() {
       action(newer && item === latest && settings.activeTag ? '安装更新' : '安装', 'release:install', item.tag, {
         icon: 'download-simple', kind: item === latest ? 'primary' : 'secondary', disabled: !item.sha256
       }));
+    controls.push(...engineCancelButtons(task));
     const meta = [settings.engineRoots[item.tag], item.name, item.size ? bytes(item.size) : item.sizeLabel, item.published ? new Date(item.published).toLocaleDateString('zh-CN') : null].filter(Boolean).join(' · ');
     const entry = el('div', 'release-entry');
     entry.append(row({ name: item.tag, description: meta, glyph: 'package', children: controls }));
@@ -858,7 +865,7 @@ function renderTransfers() {
       name: entry.label,
       description: [details, needsSource ? '在原仓库里选择同一文件即可续传旧版留下的下载分片。' : ''].filter(Boolean).join(' · '),
       glyph: entry.kind === 'release' ? 'package' : 'cube',
-      children: [pill(label, entry.phase === 'done' ? 'green' : entry.phase === 'error' ? 'red' : ''), ...(retry ? [retry] : [])],
+      children: [pill(label, entry.phase === 'done' ? 'green' : entry.phase === 'error' ? 'red' : ''), ...(retry ? [retry] : []), ...engineCancelButtons(entry)],
       extra: 'transfer-row'
     });
     const text = element.querySelector('.row-text');
